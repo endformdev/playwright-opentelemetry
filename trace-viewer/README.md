@@ -82,6 +82,16 @@ https://trace.endform.dev/?traceSource=...&panels=viewer,ruler,steps
 | `external` | External spans timeline                                                                    |
 | `details`  | Span details sidebar                                                                       |
 
+## Light and dark
+
+The viewer is light or dark with the system setting of whoever is looking at it. A page that embeds it in an iframe and doesn't follow the system setting itself can pin the viewer to its own look with a `theme` query parameter, `light` or `dark`:
+
+```text
+https://trace.endform.dev/?traceSource=...&theme=light
+```
+
+Any other value follows the system setting.
+
 ## Add an action to an embedded player
 
 When embedding the viewer in an iframe, add an `action` query parameter to put a button at the end of the player's control bar. For now the only action is `expand`:

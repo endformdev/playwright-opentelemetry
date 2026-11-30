@@ -90,9 +90,10 @@ export function FilmstripRow(props: FilmstripRowProps) {
 						<div
 							class="absolute inset-y-0 overflow-hidden rounded-sm"
 							classList={{
-								"bg-white": !!screenshot(),
-								"ring-1 ring-gray-200": !!screenshot() && !underPointer(),
-								"z-10 ring-2 ring-gray-900": !!screenshot() && underPointer(),
+								"bg-surface": !!screenshot(),
+								"ring-1 ring-hairline": !!screenshot() && !underPointer(),
+								"z-10 ring-2 ring-fill-primary":
+									!!screenshot() && underPointer(),
 							}}
 							style={{
 								left: `${(index / props.slotCount) * 100}%`,

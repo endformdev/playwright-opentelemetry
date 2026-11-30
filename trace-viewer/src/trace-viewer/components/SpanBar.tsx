@@ -154,11 +154,11 @@ export function SpanBar(props: SpanBarProps) {
 			data-span-row={props.row}
 			data-span-error={props.isError ? "true" : undefined}
 			data-span-focused={props.isFocused ? "true" : undefined}
-			class="absolute rounded-xs border-r border-gray-50 text-xs flex items-center gap-1.5 text-white truncate cursor-pointer hover:brightness-110 select-none"
+			class="absolute rounded-xs border-r border-surface-subtle text-xs flex items-center gap-1.5 text-white truncate cursor-pointer hover:brightness-110 select-none"
 			classList={{
-				"ring-2 ring-brand-yellow ring-offset-1":
+				"ring-2 ring-brand-yellow ring-offset-1 ring-offset-surface-subtle":
 					shouldHighlight() && !props.isFocused,
-				"z-10 ring-2 ring-gray-900 ring-offset-2 ring-offset-white shadow-md":
+				"z-10 ring-2 ring-fill-primary ring-offset-2 ring-offset-surface shadow-md":
 					props.isFocused,
 				"px-2": geometry().shouldShowContent,
 			}}

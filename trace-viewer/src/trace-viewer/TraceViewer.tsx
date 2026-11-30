@@ -842,7 +842,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 					}
 				>
 					<div
-						class="absolute top-0 bottom-0 bg-gray-900/10 border-x border-gray-500 pointer-events-none z-40"
+						class="absolute top-0 bottom-0 bg-fill-primary/10 border-x border-fill-neutral pointer-events-none z-40"
 						style={{
 							left: `${pointer.selection()?.leftPercent}%`,
 							width: `${pointer.selection()?.widthPercent}%`,
@@ -855,8 +855,8 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 					<div
 						class="absolute top-0 bottom-0 w-px pointer-events-none z-50"
 						classList={{
-							"bg-gray-900": mode() === "hover",
-							"bg-gray-500": mode() === "search-override",
+							"bg-fill-primary": mode() === "hover",
+							"bg-fill-neutral": mode() === "search-override",
 						}}
 						style={{
 							left: `${hoverPosition()! * 100}%`,
@@ -1012,7 +1012,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 
 	return (
 		<main
-			class="flex flex-col h-full w-full bg-white text-gray-900"
+			class="flex flex-col h-full w-full bg-surface text-ink"
 			aria-label="Trace viewer"
 		>
 			<Show when={showHeader()}>

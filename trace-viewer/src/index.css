@@ -1,8 +1,14 @@
 @import "tailwindcss";
 
 /*
- * Endform's look, in the values of its design system. The greys and reds used
- * across the viewer are the same Tailwind palette, so only what differs is here.
+ * Endform's look, in the names and values of its design system: `surface`
+ * paints backgrounds, `hairline` borders and dividers, `ink` text and `fill`
+ * icons, bars, lines and solid backgrounds.
+ *
+ * Every colour is a light and a dark value in one `light-dark()`, so the
+ * viewer takes the `color-scheme` of wherever it is drawn. Light is white
+ * panels around a gray-100 stage with Endform blue (gray-900) ink. Dark is
+ * Endform blue with white and gray type.
  */
 @theme {
 	--font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
@@ -12,11 +18,137 @@
 	--radius-lg: 0.6rem;
 	--radius-xl: 0.85rem;
 
+	/* Panels: the header, the ruler, the control bar, the details and menus. */
+	--color-surface: light-dark(var(--color-white), var(--color-gray-900));
+	/* Recessed panels: the span timelines, an open span's details. */
+	--color-surface-subtle: light-dark(
+		var(--color-gray-50),
+		color-mix(in oklab, var(--color-gray-800) 45%, var(--color-gray-900))
+	);
+	/* Hovers, wells, neutral pills and placeholders for loading content. */
+	--color-surface-strong: light-dark(
+		var(--color-gray-100),
+		var(--color-gray-800)
+	);
+	/* Behind the screenshots: the light ground, or deep behind the panels. */
+	--color-surface-stage: light-dark(
+		var(--color-gray-100),
+		var(--color-gray-950)
+	);
+
+	--color-hairline-subtle: light-dark(
+		var(--color-gray-100),
+		var(--color-gray-800)
+	);
+	--color-hairline: light-dark(var(--color-gray-200), var(--color-gray-800));
+	--color-hairline-strong: light-dark(
+		var(--color-gray-300),
+		var(--color-gray-700)
+	);
+
+	--color-ink: light-dark(var(--color-gray-900), var(--color-white));
+	--color-ink-secondary: light-dark(
+		var(--color-gray-600),
+		var(--color-gray-300)
+	);
+	--color-ink-muted: light-dark(var(--color-gray-500), var(--color-gray-400));
+	/* Text on a solid `fill-primary`. */
+	--color-ink-inverse: light-dark(var(--color-gray-50), var(--color-gray-950));
+
+	/* The default action, and strong marks: the hovered time, a focused span. */
+	--color-fill-primary: light-dark(var(--color-gray-900), var(--color-gray-50));
+	/* Quiet marks: unplayed step edges, the zoom handles. */
+	--color-fill-neutral: light-dark(
+		var(--color-gray-500),
+		var(--color-gray-400)
+	);
+	/* The part of the step ruler's bar that hasn't played. */
+	--color-fill-track: light-dark(var(--color-gray-200), var(--color-gray-700));
+	--color-fill-selected: light-dark(
+		var(--color-blue-600),
+		var(--color-blue-400)
+	);
+	--color-focus: light-dark(var(--color-gray-950), var(--color-gray-300));
+	/* The edge a floating surface casts on the one under it. */
+	--color-shade: light-dark(rgb(16 24 40 / 0.07), rgb(0 0 0 / 0.4));
+
+	/*
+	 * The tones: blue informs, emerald passed, amber warns and marks what the
+	 * embedding page highlights, red failed. Each tints a surface and its
+	 * hairline, fills marks, and has an ink that reads on its own surface. On
+	 * dark, tints are the tone's 400 mixed into Endform blue.
+	 */
+	--color-surface-info: light-dark(
+		var(--color-blue-50),
+		color-mix(in oklab, var(--color-blue-400) 12%, var(--color-gray-900))
+	);
+	--color-hairline-info: light-dark(
+		var(--color-blue-200),
+		color-mix(in oklab, var(--color-blue-400) 35%, var(--color-gray-900))
+	);
+	--color-fill-info-subtle: light-dark(
+		var(--color-blue-400),
+		color-mix(in oklab, var(--color-blue-400) 65%, var(--color-gray-900))
+	);
+	--color-ink-info-strong: light-dark(
+		var(--color-blue-700),
+		var(--color-blue-300)
+	);
+
+	--color-surface-success: light-dark(
+		var(--color-emerald-50),
+		color-mix(in oklab, var(--color-emerald-400) 12%, var(--color-gray-900))
+	);
+	--color-ink-success-strong: light-dark(
+		var(--color-emerald-700),
+		var(--color-emerald-300)
+	);
+
+	--color-surface-warning: light-dark(
+		var(--color-amber-50),
+		color-mix(in oklab, var(--color-amber-400) 12%, var(--color-gray-900))
+	);
+	--color-surface-warning-strong: light-dark(
+		var(--color-amber-100),
+		color-mix(in oklab, var(--color-amber-400) 30%, var(--color-gray-900))
+	);
+	--color-hairline-warning: light-dark(
+		var(--color-amber-200),
+		color-mix(in oklab, var(--color-amber-400) 35%, var(--color-gray-900))
+	);
+	--color-fill-warning: light-dark(
+		var(--color-amber-500),
+		var(--color-amber-400)
+	);
+	--color-ink-warning-strong: light-dark(
+		var(--color-amber-700),
+		var(--color-amber-300)
+	);
+
+	--color-surface-danger: light-dark(
+		var(--color-red-50),
+		color-mix(in oklab, var(--color-red-400) 12%, var(--color-gray-900))
+	);
+	--color-surface-danger-strong: light-dark(
+		var(--color-red-100),
+		color-mix(in oklab, var(--color-red-400) 30%, var(--color-gray-900))
+	);
+	--color-hairline-danger: light-dark(
+		var(--color-red-200),
+		color-mix(in oklab, var(--color-red-400) 35%, var(--color-gray-900))
+	);
+	--color-fill-danger: light-dark(var(--color-red-600), var(--color-red-400));
+	--color-ink-danger: light-dark(var(--color-red-600), var(--color-red-400));
+	--color-ink-danger-strong: light-dark(
+		var(--color-red-700),
+		var(--color-red-300)
+	);
+
 	/*
 	 * Where you are in the test, and nothing else: the playhead, the played part
 	 * of the ruler, the running play button, the current step and page. Emerald,
-	 * like the status pill beside it. Text on it is near-black: white fails
-	 * contrast.
+	 * like the status pill beside it, on light and on dark. Text on it is
+	 * near-black: white fails contrast.
 	 */
 	--color-fill-playhead: var(--color-emerald-500);
 	--color-fill-playhead-strong: color-mix(
@@ -34,7 +166,7 @@
  * screen, set in step by `--skeleton-delay` (see skeletonPhaseStyle).
  */
 @utility skeleton {
-	@apply animate-pulse rounded bg-gray-100;
+	@apply animate-pulse rounded bg-surface-strong;
 	animation-delay: var(--skeleton-delay, 0ms);
 }
 
@@ -50,12 +182,23 @@
 			"calt" 1;
 	}
 
+	/*
+	 * A page that builds this stylesheet for browsers without `light-dark()`
+	 * has it rewritten (by Lightning CSS) to read these two properties, which
+	 * the rewrite of the page's own `color-scheme` declarations sets. Where the
+	 * page declares none, this keeps the viewer light, as `light-dark()` is.
+	 */
+	:where(:root) {
+		--lightningcss-light: initial;
+		--lightningcss-dark: ;
+	}
+
 	button:not(:disabled),
 	[role="button"]:not(:disabled) {
 		cursor: pointer;
 	}
 
 	button:focus-visible {
-		@apply ring-4 ring-gray-950/10 outline-1 outline-gray-950/50;
+		@apply ring-4 ring-focus/10 outline-1 outline-focus/50;
 	}
 }

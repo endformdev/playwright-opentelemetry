@@ -154,7 +154,7 @@ export function MultiResizablePanel(props: MultiResizablePanelProps) {
 								tabIndex={0}
 								class={`
 									${isHorizontal() ? "w-1 cursor-col-resize px-[1.5px]" : "h-1 cursor-row-resize py-[1.5px]"}
-									${draggingIndex() === index() ? "bg-gray-900" : "bg-gray-200 hover:bg-gray-400"}
+									${draggingIndex() === index() ? "bg-fill-primary" : "bg-hairline hover:bg-fill-neutral"}
 									flex-shrink-0 bg-clip-content transition-colors
 								`}
 								onMouseDown={handleMouseDown(index())}

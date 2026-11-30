@@ -208,11 +208,13 @@ test("left and right hop along a row without zooming", async ({
 	expect(await zoomLevel(page)).toBeCloseTo(1, 2);
 
 	// The focused step is visible in the timeline and the details panel.
-	await expect(viewer.steps.spanById(ids.beforeHooks)).toHaveClass(
-		/ring-gray-900/,
+	await expect(viewer.steps.spanById(ids.beforeHooks)).toHaveAttribute(
+		"data-span-focused",
+		"true",
 	);
-	await expect(viewer.details.spanDetailsById(ids.beforeHooks)).toHaveClass(
-		/ring-blue-200/,
+	await expect(viewer.details.spanDetailsById(ids.beforeHooks)).toHaveAttribute(
+		"data-focused",
+		"true",
 	);
 
 	for (const name of ["Open page", "Verify", "After Hooks"]) {
@@ -232,8 +234,9 @@ test("left and right hop along a row without zooming", async ({
 	await page.keyboard.press("ArrowDown");
 	await expectFocused(page, { name: "Click" });
 	expect(await zoomLevel(page)).toBeCloseTo(1, 2);
-	await expect(viewer.details.spanDetailsById(ids.click)).toHaveClass(
-		/ring-blue-200/,
+	await expect(viewer.details.spanDetailsById(ids.click)).toHaveAttribute(
+		"data-focused",
+		"true",
 	);
 	await expectNoHorizontalScroll(page);
 });
@@ -375,8 +378,9 @@ test("the details panel parent button focuses the parent", async ({
 	await viewer.details.parentButtonForSpanId(ids.click, ids.openPage).click();
 	await expectFocused(page, { name: "Open page" });
 	expect(await zoomLevel(page)).toBeCloseTo(1, 2);
-	await expect(viewer.details.spanDetailsById(ids.openPage)).toHaveClass(
-		/ring-blue-200/,
+	await expect(viewer.details.spanDetailsById(ids.openPage)).toHaveAttribute(
+		"data-focused",
+		"true",
 	);
 });
 

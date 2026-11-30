@@ -9,10 +9,10 @@ export function PanelCornerLabel(props: { title: string }): JSX.Element {
 	return (
 		<div
 			aria-hidden="true"
-			class="absolute bottom-0 left-0 z-10 pointer-events-none select-none pl-3 pr-16 pt-8 pb-1.5 eyebrow text-gray-500"
+			class="absolute bottom-0 left-0 z-10 pointer-events-none select-none pl-3 pr-16 pt-8 pb-1.5 eyebrow text-ink-muted"
 		>
 			<div
-				class="absolute inset-0 bg-gray-50/90 backdrop-blur-[2px]"
+				class="absolute inset-0 bg-surface-subtle/90 backdrop-blur-[2px]"
 				style={{
 					"mask-image":
 						"radial-gradient(ellipse farthest-side at 0% 100%, black 70%, transparent 100%)",

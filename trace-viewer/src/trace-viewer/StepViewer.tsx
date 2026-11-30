@@ -121,7 +121,7 @@ export function StepViewer(props: StepViewerProps) {
 	return (
 		<section
 			ref={props.ref}
-			class="flex h-full flex-col bg-white outline-none"
+			class="flex h-full flex-col bg-surface outline-none"
 			aria-label="Step viewer"
 			tabIndex={0}
 		>
@@ -129,7 +129,7 @@ export function StepViewer(props: StepViewerProps) {
 				when={filmstrip()}
 				fallback={
 					<div
-						class="relative min-h-0 flex-1 cursor-pointer bg-gray-100 p-3"
+						class="relative min-h-0 flex-1 cursor-pointer bg-surface-stage p-3"
 						data-testid="step-viewer-screen"
 						onClick={props.onTogglePlayback}
 					>
@@ -187,10 +187,10 @@ function PrimaryScreen(props: {
 						class="flex h-full flex-col items-center justify-center gap-1 px-6 text-center"
 						data-testid="step-viewer-no-screenshots"
 					>
-						<p class="text-sm font-medium text-gray-600">
+						<p class="text-sm font-medium text-ink-secondary">
 							No screenshots were captured in this test
 						</p>
-						<p class="max-w-sm text-sm text-gray-400">
+						<p class="max-w-sm text-sm text-ink-muted">
 							No browser pages were opened that could have captured screenshots.
 						</p>
 					</div>
@@ -327,15 +327,16 @@ function Caption(props: {
 }) {
 	return (
 		<figcaption class="flex h-5 min-w-0 flex-shrink-0 items-center gap-2 mb-1 text-xs leading-5">
-			<span class="truncate font-medium text-gray-800">{props.label}</span>
+			<span class="truncate font-medium text-ink">{props.label}</span>
 			<Show when={props.testStatus}>
 				{(status) => (
 					<span
 						class="flex-shrink-0"
 						classList={{
-							"text-emerald-700": status() === "passed",
-							"text-red-700": status() === "failed" || status() === "timedOut",
-							"text-gray-500":
+							"text-ink-success-strong": status() === "passed",
+							"text-ink-danger-strong":
+								status() === "failed" || status() === "timedOut",
+							"text-ink-muted":
 								status() === "skipped" || status() === "interrupted",
 						}}
 						data-testid="step-viewer-caption-status"
@@ -347,7 +348,7 @@ function Caption(props: {
 			<Show when={props.note}>
 				{(note) => (
 					<span
-						class="ml-auto flex-shrink-0 text-amber-700"
+						class="ml-auto flex-shrink-0 text-ink-warning-strong"
 						data-testid="step-viewer-comparison-note"
 					>
 						{note()}
@@ -377,7 +378,7 @@ function NoScreenshotAtThisTime() {
 
 function Notice(props: { children: JSX.Element }) {
 	return (
-		<div class="flex h-full items-center justify-center px-6 text-center text-sm text-gray-400">
+		<div class="flex h-full items-center justify-center px-6 text-center text-sm text-ink-muted">
 			{props.children}
 		</div>
 	);

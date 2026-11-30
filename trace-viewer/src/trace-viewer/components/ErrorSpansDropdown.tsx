@@ -43,9 +43,10 @@ export function ErrorSpansDropdown(props: ErrorSpansDropdownProps) {
 				type="button"
 				class="inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-full border px-2.5 text-sm font-semibold leading-none transition-colors"
 				classList={{
-					"border-red-300 bg-red-50 text-red-700 hover:bg-red-100":
+					"border-hairline-danger bg-surface-danger text-ink-danger-strong hover:bg-surface-danger-strong":
 						errorCount() > 0,
-					"border-gray-200 bg-gray-50 text-gray-300": errorCount() === 0,
+					"border-hairline bg-surface-subtle text-hairline-strong":
+						errorCount() === 0,
 				}}
 				disabled={errorCount() === 0}
 				aria-label={`${errorCount()} error spans`}
@@ -66,11 +67,11 @@ export function ErrorSpansDropdown(props: ErrorSpansDropdownProps) {
 			<Portal>
 				<Menu.Positioner>
 					<Menu.Content
-						class="mt-1 max-h-96 w-[min(24rem,calc(100vw-1rem))] overflow-y-auto rounded-lg border border-red-200 bg-white shadow-lg z-50"
+						class="mt-1 max-h-96 w-[min(24rem,calc(100vw-1rem))] overflow-y-auto rounded-lg border border-hairline-danger bg-surface shadow-lg outline-none z-50"
 						data-testid="error-spans-dropdown"
 					>
 						<Menu.ItemGroup id="error-spans">
-							<Menu.ItemGroupLabel class="border-b border-red-100 bg-red-50 eyebrow px-4 py-2 text-red-700">
+							<Menu.ItemGroupLabel class="border-b border-hairline-danger bg-surface-danger eyebrow px-4 py-2 text-ink-danger-strong">
 								Error Spans ({errorCount()})
 							</Menu.ItemGroupLabel>
 							<For each={props.spans}>
@@ -78,34 +79,34 @@ export function ErrorSpansDropdown(props: ErrorSpansDropdownProps) {
 									<Menu.Item
 										value={span.id}
 										valueText={formatStepTitle(span)}
-										class="block w-full cursor-pointer border-b border-gray-100 px-4 py-3 text-left last:border-b-0 data-[highlighted]:bg-red-50"
+										class="block w-full cursor-pointer border-b border-hairline-subtle px-4 py-3 text-left last:border-b-0 data-[highlighted]:bg-surface-danger"
 										data-testid="error-spans-item"
 										onSelect={handleItemSelect(span)}
 									>
 										<div class="flex items-baseline gap-2">
-											<span class="min-w-0 flex-1 truncate font-mono text-sm font-semibold text-gray-900">
+											<span class="min-w-0 flex-1 truncate font-mono text-sm font-semibold text-ink">
 												{formatStepTitle(span)}
 											</span>
-											<span class="shrink-0 font-mono text-xs text-gray-500">
+											<span class="shrink-0 font-mono text-xs text-ink-muted">
 												{formatDuration(span.startOffsetMs)}
 											</span>
 										</div>
 										<Show when={span.status?.message}>
 											{(message) => (
 												<div
-													class="mt-1 max-h-16 overflow-hidden whitespace-pre-wrap text-xs text-red-700"
+													class="mt-1 max-h-16 overflow-hidden whitespace-pre-wrap text-xs text-ink-danger-strong"
 													data-testid="error-spans-item-message"
 												>
 													{message()}
 												</div>
 											)}
 										</Show>
-										<div class="mt-1 flex items-center gap-2 text-xs text-gray-500">
+										<div class="mt-1 flex items-center gap-2 text-xs text-ink-muted">
 											<span>{span.serviceName}</span>
 											<Show when={formatLocation(span)}>
 												{(location) => (
 													<>
-														<span class="text-gray-300">|</span>
+														<span class="text-hairline-strong">|</span>
 														<span class="truncate font-mono">{location()}</span>
 													</>
 												)}

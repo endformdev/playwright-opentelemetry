@@ -21,8 +21,8 @@ export interface SettingsMenuProps {
 const SETTING_KEYS = Object.keys(VIEWER_SETTING_LABELS) as ViewerSectionKey[];
 
 const ITEM_CLASS =
-	"mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-gray-700 data-[highlighted]:bg-gray-100 data-[disabled]:cursor-not-allowed data-[disabled]:text-gray-400";
-const GROUP_LABEL_CLASS = "eyebrow px-3 py-1.5 text-gray-500";
+	"mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-ink-secondary data-[highlighted]:bg-surface-strong data-[disabled]:cursor-not-allowed data-[disabled]:text-ink-muted";
+const GROUP_LABEL_CLASS = "eyebrow px-3 py-1.5 text-ink-muted";
 
 export function SettingsMenu(props: SettingsMenuProps) {
 	return (
@@ -32,7 +32,7 @@ export function SettingsMenu(props: SettingsMenuProps) {
 		>
 			<Menu.Trigger
 				type="button"
-				class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900"
+				class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-hairline bg-surface text-ink-muted transition-colors hover:bg-surface-strong hover:text-ink"
 				aria-label="Viewer settings"
 				title="Viewer settings"
 			>
@@ -41,7 +41,7 @@ export function SettingsMenu(props: SettingsMenuProps) {
 
 			<Portal>
 				<Menu.Positioner>
-					<Menu.Content class="mt-1 w-56 rounded-lg border border-gray-200 bg-white py-1 shadow-lg z-50">
+					<Menu.Content class="mt-1 w-56 rounded-lg border border-hairline-strong bg-surface py-1 shadow-lg outline-none z-50">
 						<Menu.ItemGroup id="viewer-sections">
 							<Menu.ItemGroupLabel class={GROUP_LABEL_CLASS}>
 								Show
@@ -69,7 +69,7 @@ export function SettingsMenu(props: SettingsMenuProps) {
 								)}
 							</For>
 						</Menu.ItemGroup>
-						<Menu.Separator class="my-1 border-gray-200" />
+						<Menu.Separator class="my-1 border-hairline" />
 						<Menu.RadioItemGroup
 							id="player-screen"
 							value={props.settings.playerScreen}

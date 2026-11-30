@@ -62,7 +62,7 @@ export function RulerFilmstrip(props: RulerFilmstripProps) {
 		props.pointerTimeMs === null ? null : toPercent(props.pointerTimeMs);
 	return (
 		<div
-			class="pointer-events-none absolute inset-x-0 z-[60] border-gray-200 bg-white py-2 transition-[opacity,visibility] duration-150"
+			class="pointer-events-none absolute inset-x-0 z-[60] border-hairline bg-surface py-2 transition-[opacity,visibility] duration-150"
 			classList={{
 				"bottom-full border-t": props.placement === "above",
 				"top-full border-b": props.placement === "below",
@@ -77,7 +77,7 @@ export function RulerFilmstrip(props: RulerFilmstripProps) {
 			  away from the ruler, in a band as wide as the panel.
 			*/}
 			<div
-				class="absolute inset-x-0 h-3 from-gray-900/[0.07] to-transparent"
+				class="absolute inset-x-0 h-3 from-shade to-transparent"
 				classList={{
 					"bottom-full bg-gradient-to-t": props.placement === "above",
 					"top-full bg-gradient-to-b": props.placement === "below",
@@ -108,7 +108,7 @@ export function RulerFilmstrip(props: RulerFilmstripProps) {
 				<div class="relative h-5">
 					<Show when={pointerPercent() !== null}>
 						<div
-							class="absolute top-0 max-w-[70%] truncate rounded bg-gray-900 px-1.5 text-[11px] leading-5 text-white"
+							class="absolute top-0 max-w-[70%] truncate rounded bg-fill-primary px-1.5 text-[11px] leading-5 text-ink-inverse"
 							style={{
 								left: `${pointerPercent()}%`,
 								transform: `translateX(-${pointerPercent()}%)`,
@@ -139,7 +139,7 @@ export function RulerFilmstrip(props: RulerFilmstripProps) {
 				{/* From the label, across the padding, into the ruler's hover line */}
 				<Show when={pointerPercent() !== null}>
 					<div
-						class="absolute z-30 w-px bg-gray-900"
+						class="absolute z-30 w-px bg-fill-primary"
 						classList={{
 							"top-5 -bottom-2": props.placement === "above",
 							"-top-2 bottom-5": props.placement === "below",

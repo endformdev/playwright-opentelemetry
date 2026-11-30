@@ -11,12 +11,12 @@ export interface ErrorFallbackProps {
 
 const DefaultErrorFallback: Component<ErrorFallbackProps> = (props) => {
 	return (
-		<div class="min-h-screen bg-gray-900 text-gray-100 flex items-center justify-center p-8">
-			<div class="max-w-lg w-full bg-gray-800 rounded-lg border border-red-900 p-6 space-y-4">
+		<div class="min-h-screen bg-surface text-ink flex items-center justify-center p-8">
+			<div class="max-w-lg w-full bg-surface-subtle rounded-lg border border-hairline-danger p-6 space-y-4">
 				<div class="flex items-center gap-3">
-					<div class="w-10 h-10 rounded-full bg-red-900/50 flex items-center justify-center">
+					<div class="w-10 h-10 rounded-full bg-surface-danger-strong flex items-center justify-center">
 						<svg
-							class="w-6 h-6 text-red-400"
+							class="w-6 h-6 text-fill-danger"
 							fill="none"
 							viewBox="0 0 24 24"
 							stroke="currentColor"
@@ -30,23 +30,23 @@ const DefaultErrorFallback: Component<ErrorFallbackProps> = (props) => {
 							/>
 						</svg>
 					</div>
-					<h2 class="text-xl font-semibold text-red-400">
+					<h2 class="text-xl font-semibold text-ink-danger">
 						Something went wrong
 					</h2>
 				</div>
 
-				<div class="bg-gray-950 rounded p-4">
-					<p class="text-sm text-gray-300 font-mono break-all">
+				<div class="bg-surface-strong rounded p-4">
+					<p class="text-sm text-ink-secondary font-mono break-all">
 						{props.error.message}
 					</p>
 				</div>
 
 				{props.error.stack && (
 					<details class="text-xs">
-						<summary class="text-gray-500 cursor-pointer hover:text-gray-400">
+						<summary class="text-ink-muted cursor-pointer hover:text-ink-secondary">
 							Stack trace
 						</summary>
-						<pre class="mt-2 bg-gray-950 rounded p-3 text-gray-400 overflow-auto max-h-48 font-mono">
+						<pre class="mt-2 bg-surface-strong rounded p-3 text-ink-secondary overflow-auto max-h-48 font-mono">
 							{props.error.stack}
 						</pre>
 					</details>
@@ -56,14 +56,14 @@ const DefaultErrorFallback: Component<ErrorFallbackProps> = (props) => {
 					<button
 						type="button"
 						onClick={props.reset}
-						class="px-4 py-2 bg-gray-700 hover:bg-gray-600 rounded text-sm font-medium transition-colors"
+						class="px-4 py-2 border border-hairline bg-surface hover:bg-surface-strong rounded-md shadow-xs text-sm font-medium transition-colors"
 					>
 						Try again
 					</button>
 					<button
 						type="button"
 						onClick={() => window.location.reload()}
-						class="px-4 py-2 bg-gray-700 hover:bg-gray-600 rounded text-sm font-medium transition-colors"
+						class="px-4 py-2 border border-hairline bg-surface hover:bg-surface-strong rounded-md shadow-xs text-sm font-medium transition-colors"
 					>
 						Reload page
 					</button>

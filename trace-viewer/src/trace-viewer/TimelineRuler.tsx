@@ -97,9 +97,9 @@ const MIN_VIEWPORT_WIDTH_PERCENT = 0.01;
 /** How far a press on the zoom window moves before it pans instead of seeking */
 const CLICK_SLOP_PX = 3;
 
-/** Light stripes at the slant of the Endform logo, so hooks read hatched both before and after the playhead */
+/** Stripes of the ruler's own surface at the slant of the Endform logo, so hooks read hatched both before and after the playhead */
 const HOOKS_BACKGROUND =
-	"repeating-linear-gradient(112deg, rgb(255 255 255 / 0.7) 0 2px, transparent 2px 5px)";
+	"repeating-linear-gradient(112deg, color-mix(in srgb, var(--color-surface) 70%, transparent) 0 2px, transparent 2px 5px)";
 
 type RulerDragMode = "left-handle" | "right-handle" | "pan";
 
@@ -436,7 +436,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 
 	return (
 		<div
-			class="relative flex-shrink-0 cursor-pointer select-none border-b border-gray-200 bg-white"
+			class="relative flex-shrink-0 cursor-pointer select-none border-b border-hairline bg-surface"
 			data-testid="timeline-ruler"
 			style={{ cursor: getCursor() }}
 			onPointerDown={handlePointerDown}
@@ -463,14 +463,14 @@ export function TimelineRuler(props: TimelineRulerProps) {
 					{/* Out of view when zoomed: dimmed across the whole ruler */}
 					<Show when={!isFullyZoomedOut(props.viewport)}>
 						<div
-							class="pointer-events-none absolute inset-y-0 left-0 z-20 bg-gray-400/15"
+							class="pointer-events-none absolute inset-y-0 left-0 z-20 bg-fill-neutral/15"
 							style={{
 								width: `${viewportStartPercent()}%`,
 								transition: motionTransition("width"),
 							}}
 						/>
 						<div
-							class="pointer-events-none absolute inset-y-0 right-0 z-20 bg-gray-400/15"
+							class="pointer-events-none absolute inset-y-0 right-0 z-20 bg-fill-neutral/15"
 							style={{
 								left: `${viewportEndPercent()}%`,
 								transition: motionTransition("left"),
@@ -483,7 +483,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 						class="absolute inset-x-0 top-0 h-6"
 						data-testid="step-ruler-bar"
 					>
-						<div class="absolute inset-x-0 top-2 h-3 overflow-hidden rounded-[3px] bg-gray-200">
+						<div class="absolute inset-x-0 top-2 h-3 overflow-hidden rounded-[3px] bg-fill-track">
 							<Show when={props.playheadMs !== null}>
 								<div
 									class="absolute inset-y-0 left-0 bg-fill-playhead"
@@ -495,9 +495,12 @@ export function TimelineRuler(props: TimelineRulerProps) {
 								{(segment) => (
 									<div
 										class="absolute inset-y-0"
-										classList={{ "bg-gray-900/25": isHighlighted(segment) }}
+										classList={{ "bg-fill-primary/25": isHighlighted(segment) }}
 										style={rangeStyle(segment.startMs, segment.endMs)}
 										data-testid="step-ruler-step"
+										data-highlighted={
+											isHighlighted(segment) ? "true" : undefined
+										}
 										data-stop-index={segment.stopIndex}
 										data-span-id={segment.step.id}
 									/>
@@ -507,12 +510,15 @@ export function TimelineRuler(props: TimelineRulerProps) {
 								{(hooks) => (
 									<div
 										class="absolute inset-y-0"
-										classList={{ "bg-gray-900/25": isHoveredHooks(hooks) }}
+										classList={{ "bg-fill-primary/25": isHoveredHooks(hooks) }}
 										style={{
 											...rangeStyle(hooks.startMs, hooks.endMs),
 											"background-image": HOOKS_BACKGROUND,
 										}}
 										data-testid="step-ruler-hooks"
+										data-highlighted={
+											isHoveredHooks(hooks) ? "true" : undefined
+										}
 										data-hooks={hooks.kind}
 									/>
 								)}
@@ -526,7 +532,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 									classList={{
 										"bg-fill-playhead-strong":
 											props.playheadMs !== null && timeMs <= props.playheadMs,
-										"bg-gray-400":
+										"bg-fill-neutral":
 											props.playheadMs === null || timeMs > props.playheadMs,
 									}}
 									style={{ left: `${toPercent(timeMs)}%` }}
@@ -544,9 +550,9 @@ export function TimelineRuler(props: TimelineRulerProps) {
 									class="pointer-events-none absolute inset-y-0 flex items-center"
 									style={{ left: `${tick.position * 100}%` }}
 								>
-									<div class="h-3 w-px bg-gray-300" />
+									<div class="h-3 w-px bg-hairline-strong" />
 									<span
-										class="whitespace-nowrap pl-1 text-[10px] text-gray-500"
+										class="whitespace-nowrap pl-1 text-[10px] text-ink-muted"
 										style={{
 											position:
 												index() === ticks().length - 1
@@ -563,7 +569,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 
 						<Show when={!isFullyZoomedOut(props.viewport)}>
 							<div
-								class="absolute inset-y-1 rounded-sm border border-gray-400/60 bg-gray-900/5"
+								class="absolute inset-y-1 rounded-sm border border-fill-neutral/60 bg-fill-primary/5"
 								data-zoom-control
 								style={{
 									left: `${viewportStartPercent()}%`,
@@ -577,7 +583,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 							<For each={["left-handle", "right-handle"] as const}>
 								{(mode) => (
 									<div
-										class="absolute inset-y-1 z-10 w-1.5 cursor-ew-resize rounded-sm bg-gray-500 transition-colors hover:bg-gray-700"
+										class="absolute inset-y-1 z-10 w-1.5 cursor-ew-resize rounded-sm bg-fill-neutral transition-colors hover:bg-fill-primary"
 										data-zoom-control
 										style={{
 											left: `${mode === "left-handle" ? viewportStartPercent() : viewportEndPercent()}%`,
@@ -586,7 +592,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 										}}
 										onMouseDown={handleMouseDown(mode)}
 									>
-										<div class="absolute inset-y-1 left-0.5 w-px bg-gray-300" />
+										<div class="absolute inset-y-1 left-0.5 w-px bg-surface/60" />
 									</div>
 								)}
 							</For>
@@ -617,10 +623,10 @@ export function TimelineRuler(props: TimelineRulerProps) {
 								<Show
 									when={marker.endMs !== undefined}
 									fallback={
-										<div class="absolute top-0.5 h-6 -ml-px w-[3px] rounded-full bg-amber-500" />
+										<div class="absolute top-0.5 h-6 -ml-px w-[3px] rounded-full bg-fill-warning" />
 									}
 								>
-									<div class="absolute inset-x-0 top-0.5 h-6 min-w-[3px] rounded-sm border border-amber-500 bg-amber-400/30" />
+									<div class="absolute inset-x-0 top-0.5 h-6 min-w-[3px] rounded-sm border border-fill-warning bg-fill-warning/30" />
 								</Show>
 								<Show when={marker.label}>
 									{(label) => {
@@ -633,9 +639,10 @@ export function TimelineRuler(props: TimelineRulerProps) {
 											<Show when={placement()}>
 												{(at) => (
 													<span
-														class="pointer-events-auto absolute top-7 truncate whitespace-nowrap rounded-sm bg-amber-100 px-1 text-[10px] font-medium text-amber-900"
+														class="pointer-events-auto absolute top-7 truncate whitespace-nowrap rounded-sm bg-surface-warning-strong px-1 text-[10px] font-medium text-ink-warning-strong"
 														classList={{
-															"z-10 shadow-sm ring-1 ring-amber-500": hovered(),
+															"z-10 shadow-sm ring-1 ring-fill-warning":
+																hovered(),
 														}}
 														style={{
 															left: `${at().leftPx - (markerInputs()[index()]?.startPx ?? 0)}px`,
@@ -659,7 +666,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 					{/* Hover line */}
 					<Show when={hoverLineTimeMs() !== null}>
 						<div
-							class="pointer-events-none absolute inset-y-0 z-30 w-px bg-gray-900"
+							class="pointer-events-none absolute inset-y-0 z-30 w-px bg-fill-primary"
 							style={{ left: `${toPercent(hoverLineTimeMs()!)}%` }}
 						/>
 					</Show>
@@ -676,7 +683,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 								data-testid="step-ruler-playhead"
 								data-time-ms={props.playheadMs}
 							/>
-							<div class="absolute top-[7px] -ml-[7px] h-3.5 w-3.5 rounded-full bg-fill-playhead shadow ring-2 ring-white" />
+							<div class="absolute top-[7px] -ml-[7px] h-3.5 w-3.5 rounded-full bg-fill-playhead shadow ring-2 ring-surface" />
 						</div>
 					</Show>
 				</div>

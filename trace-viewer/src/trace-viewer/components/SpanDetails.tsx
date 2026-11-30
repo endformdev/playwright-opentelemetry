@@ -84,10 +84,10 @@ export function SpanDetails(props: SpanDetailsProps) {
 			data-span-id={span.id}
 			data-expanded={expanded() ? "true" : "false"}
 			data-focused={props.isFocused ? "true" : undefined}
-			class="overflow-hidden rounded-md border bg-white transition-all duration-150"
+			class="overflow-hidden rounded-md border bg-surface transition-all duration-150"
 			classList={{
-				"border-gray-200": !props.isFocused,
-				"border-blue-500 ring-2 ring-blue-200": props.isFocused,
+				"border-hairline": !props.isFocused,
+				"border-fill-selected ring-2 ring-hairline-info": props.isFocused,
 			}}
 		>
 			{/* Header: a tint of the span's colour, with the colour itself as a stripe */}
@@ -96,14 +96,14 @@ export function SpanDetails(props: SpanDetailsProps) {
 				type={collapsible() ? "button" : undefined}
 				aria-expanded={collapsible() ? expanded() : undefined}
 				onClick={collapsible() ? props.onToggleExpanded : undefined}
-				class="flex w-full items-start gap-2 border-l-4 px-3 py-2 text-left text-gray-900"
+				class="flex w-full items-start gap-2 border-l-4 px-3 py-2 text-left text-ink"
 				classList={{
 					"cursor-pointer transition-[filter] hover:brightness-95":
 						collapsible(),
 				}}
 				style={{
 					"border-left-color": color(),
-					"background-color": `color-mix(in srgb, ${color()} 12%, white)`,
+					"background-color": `color-mix(in srgb, ${color()} 12%, var(--color-surface))`,
 				}}
 				data-testid="span-details-header"
 			>
@@ -121,13 +121,13 @@ export function SpanDetails(props: SpanDetailsProps) {
 					>
 						<StepTitleText
 							title={props.displayTitle ?? span.title}
-							emphasisColor={`color-mix(in srgb, ${color()} 65%, black)`}
+							emphasisColor={`color-mix(in srgb, ${color()} 65%, var(--color-ink))`}
 						/>
 					</span>
 					<Show when={!props.displayTitle && span.subtitle}>
 						{(subtitle) => (
 							<span
-								class="mt-0.5 block font-mono text-xs leading-snug text-gray-700"
+								class="mt-0.5 block font-mono text-xs leading-snug text-ink-secondary"
 								classList={{
 									truncate: !expanded(),
 									"wrap-anywhere": expanded(),
@@ -141,7 +141,7 @@ export function SpanDetails(props: SpanDetailsProps) {
 					</Show>
 				</span>
 				<Show when={collapsible()}>
-					<span class="flex flex-shrink-0 items-center gap-1 pt-px font-mono text-[11px] tabular-nums text-gray-500">
+					<span class="flex flex-shrink-0 items-center gap-1 pt-px font-mono text-[11px] tabular-nums text-ink-muted">
 						{formatDuration(span.durationMs)}
 						<ChevronRight
 							size={14}
@@ -156,11 +156,11 @@ export function SpanDetails(props: SpanDetailsProps) {
 			{/* Details */}
 			<Show when={expanded()}>
 				<div
-					class="bg-gray-50 px-3 py-2 space-y-2 text-xs"
+					class="bg-surface-subtle px-3 py-2 space-y-2 text-xs"
 					data-testid="span-details-body"
 				>
 					<Show when={isErrorSpan(span)}>
-						<div class="rounded border border-red-200 bg-red-50 px-2 py-1.5 text-red-800">
+						<div class="rounded border border-hairline-danger bg-surface-danger px-2 py-1.5 text-ink-danger-strong">
 							<div class="font-semibold">Error</div>
 							<Show when={span.status?.message}>
 								{(message) => (
@@ -178,14 +178,14 @@ export function SpanDetails(props: SpanDetailsProps) {
 					{/* Timing info - responsive single row that wraps on small widths */}
 					<div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
 						<span>
-							<span class="text-gray-500">Duration: </span>
-							<span class="font-mono text-gray-900">
+							<span class="text-ink-muted">Duration: </span>
+							<span class="font-mono text-ink">
 								{formatDuration(span.durationMs)}
 							</span>
 						</span>
 						<span class="cursor-help" title={absoluteTimeTooltip()}>
-							<span class="text-gray-500">Time: </span>
-							<span class="font-mono text-gray-500">{timeRangeDisplay()}</span>
+							<span class="text-ink-muted">Time: </span>
+							<span class="font-mono text-ink-muted">{timeRangeDisplay()}</span>
 						</span>
 					</div>
 
@@ -193,17 +193,17 @@ export function SpanDetails(props: SpanDetailsProps) {
 					<div class="flex flex-wrap items-start gap-x-4 gap-y-2">
 						{/* Kind field */}
 						<div class="flex gap-x-3 items-baseline">
-							<span class="text-gray-500">Kind:</span>
-							<span class="text-gray-900 capitalize">{span.kind}</span>
+							<span class="text-ink-muted">Kind:</span>
+							<span class="text-ink capitalize">{span.kind}</span>
 						</div>
 
 						<div class="flex gap-x-3 items-baseline">
-							<span class="text-gray-500">Status:</span>
+							<span class="text-ink-muted">Status:</span>
 							<span
 								class="capitalize"
 								classList={{
-									"text-red-700 font-semibold": isErrorSpan(span),
-									"text-gray-900": !isErrorSpan(span),
+									"text-ink-danger-strong font-semibold": isErrorSpan(span),
+									"text-ink": !isErrorSpan(span),
 								}}
 							>
 								{statusLabel()}
@@ -213,7 +213,7 @@ export function SpanDetails(props: SpanDetailsProps) {
 						{/* Parent navigation chip - shows on right side when space allows, wraps below otherwise */}
 						<Show when={parent}>
 							<div class="flex items-center gap-1.5 ml-auto">
-								<span class="text-gray-500">Parent:</span>
+								<span class="text-ink-muted">Parent:</span>
 								<button
 									type="button"
 									data-parent-span-id={parent!.span.id}
@@ -234,15 +234,15 @@ export function SpanDetails(props: SpanDetailsProps) {
 					{/* Span Name - separate section if different from title */}
 					<Show when={span.name !== span.title}>
 						<div class="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1">
-							<span class="text-gray-500">Span Name:</span>
-							<span class="font-mono text-gray-900">{span.name}</span>
+							<span class="text-ink-muted">Span Name:</span>
+							<span class="font-mono text-ink">{span.name}</span>
 						</div>
 					</Show>
 
 					{/* Attributes */}
 					<Show when={(span.events ?? []).length > 0}>
-						<div class="border-t border-gray-200 pt-2 mt-2">
-							<div class="text-gray-500 mb-1">Events:</div>
+						<div class="border-t border-hairline pt-2 mt-2">
+							<div class="text-ink-muted mb-1">Events:</div>
 							<div class="space-y-2 pl-2">
 								<For each={span.events ?? []}>
 									{(event, index) => (
@@ -257,25 +257,23 @@ export function SpanDetails(props: SpanDetailsProps) {
 											}
 											class="rounded border px-2 py-1.5"
 											classList={{
-												"border-red-200 bg-red-50":
+												"border-hairline-danger bg-surface-danger":
 													getSpanEventSeverity(event) === "error",
-												"border-amber-200 bg-amber-50":
+												"border-hairline-warning bg-surface-warning":
 													getSpanEventSeverity(event) === "warning",
-												"border-gray-200 bg-white":
+												"border-hairline bg-surface":
 													getSpanEventSeverity(event) === "default",
 											}}
 										>
 											<div class="flex items-baseline justify-between gap-2">
-												<div class="font-semibold text-gray-800">
-													{event.name}
-												</div>
-												<div class="font-mono text-gray-500">
+												<div class="font-semibold text-ink">{event.name}</div>
+												<div class="font-mono text-ink-muted">
 													{formatDuration(eventAbsoluteOffsetMs(event))}
 												</div>
 											</div>
 											<Show when={eventMessage(event)}>
 												{(message) => (
-													<div class="mt-1 whitespace-pre-wrap break-words font-mono text-gray-900">
+													<div class="mt-1 whitespace-pre-wrap break-words font-mono text-ink">
 														{message()}
 													</div>
 												)}
@@ -286,13 +284,13 @@ export function SpanDetails(props: SpanDetailsProps) {
 														{([key, value]) => (
 															<>
 																<span
-																	class="text-gray-500 truncate"
+																	class="text-ink-muted truncate"
 																	title={key}
 																>
 																	{key}:
 																</span>
 																<span
-																	class="font-mono text-gray-900 break-all"
+																	class="font-mono text-ink break-all"
 																	title={String(value)}
 																>
 																	{formatAttributeValue(value)}
@@ -310,17 +308,17 @@ export function SpanDetails(props: SpanDetailsProps) {
 					</Show>
 
 					<Show when={attributeEntries().length > 0}>
-						<div class="border-t border-gray-200 pt-2 mt-2">
-							<div class="text-gray-500 mb-1">Attributes:</div>
+						<div class="border-t border-hairline pt-2 mt-2">
+							<div class="text-ink-muted mb-1">Attributes:</div>
 							<div class="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 pl-2">
 								<For each={attributeEntries()}>
 									{([key, value]) => (
 										<>
-											<span class="text-gray-500 truncate" title={key}>
+											<span class="text-ink-muted truncate" title={key}>
 												{key}:
 											</span>
 											<span
-												class="font-mono text-gray-900 break-all"
+												class="font-mono text-ink break-all"
 												title={String(value)}
 											>
 												{formatAttributeValue(value)}
