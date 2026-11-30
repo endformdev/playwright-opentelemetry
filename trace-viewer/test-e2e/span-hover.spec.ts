@@ -34,7 +34,7 @@ test("direct span hits stay focused at edges, after locking, and across plot siz
 		page
 			.getByTestId("trace-details-panel")
 			.locator(`[data-span-id="${ids[1]}"]`),
-	).toHaveClass(/ring-blue-200/);
+	).toHaveAttribute("data-focused", "true");
 	for (const width of [1280, 900]) {
 		await page.setViewportSize({ width, height: 800 });
 		for (const id of ids) {
@@ -58,7 +58,7 @@ test("direct span hits stay focused at edges, after locking, and across plot siz
 					.getByTestId("trace-details-panel")
 					.locator(`[data-span-id="${id}"]`);
 				await expect(card).toBeVisible();
-				await expect(card).toHaveClass(/ring-blue-200/);
+				await expect(card).toHaveAttribute("data-focused", "true");
 			}
 			await page.mouse.down();
 			await page.mouse.up();
@@ -66,15 +66,15 @@ test("direct span hits stay focused at edges, after locking, and across plot siz
 			const card = page
 				.getByTestId("trace-details-panel")
 				.locator(`[data-span-id="${id}"]`);
-			await expect(card).toHaveClass(/ring-blue-200/);
+			await expect(card).toHaveAttribute("data-focused", "true");
 			await page.mouse.move(Math.ceil(box.x), box.y + box.height / 2);
 			await page.keyboard.down("Control");
 			await page.mouse.wheel(0, -500);
 			await page.keyboard.up("Control");
-			await expect(card).toHaveClass(/ring-blue-200/);
+			await expect(card).toHaveAttribute("data-focused", "true");
 			await viewer.timelineContent.dblclick({ position: { x: 100, y: 200 } });
 			await bar.hover();
-			await expect(card).toHaveClass(/ring-blue-200/);
+			await expect(card).toHaveAttribute("data-focused", "true");
 		}
 		const plot = await page.locator("[data-timeline-plot]").boundingBox();
 		const late = await viewer.steps.root
@@ -90,7 +90,7 @@ test("direct span hits stay focused at edges, after locking, and across plot siz
 		// Empty space must not retain the last bar's identity or lock it again.
 		await page.mouse.click(plot!.x + plot!.width * 0.5, late!.y + 70);
 		await expect(
-			page.getByTestId("trace-details-panel").locator(".ring-blue-200"),
+			page.getByTestId("trace-details-panel").locator('[data-focused="true"]'),
 		).toHaveCount(0);
 		await page.keyboard.press("Escape");
 	}

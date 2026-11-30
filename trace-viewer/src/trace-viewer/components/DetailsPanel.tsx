@@ -201,12 +201,12 @@ export function DetailsPanel(props: DetailsPanelProps) {
 		<div
 			ref={containerRef}
 			data-testid="trace-details-panel"
-			class="h-full overflow-auto bg-white"
+			class="h-full overflow-auto bg-surface"
 		>
 			<Show
 				when={props.hoveredElements}
 				fallback={
-					<div class="h-full flex items-center justify-center text-gray-400 text-sm">
+					<div class="h-full flex items-center justify-center text-ink-muted text-sm">
 						Hover over the timeline to see details
 					</div>
 				}
@@ -220,7 +220,7 @@ export function DetailsPanel(props: DetailsPanelProps) {
 									data-screenshot
 									data-screenshot-timestamp={screenshot().timestamp}
 									data-screenshot-page-id={screenshot().pageId}
-									class="bg-gray-100 rounded-md overflow-hidden border border-gray-200"
+									class="bg-surface-stage rounded-md overflow-hidden border border-hairline"
 								>
 									<img
 										src={screenshot().url}
@@ -235,7 +235,7 @@ export function DetailsPanel(props: DetailsPanelProps) {
 						{/* Steps section */}
 						<Show when={flatSteps().length > 0}>
 							<div>
-								<div class="eyebrow text-gray-500 mb-2">
+								<div class="eyebrow text-ink-muted mb-2">
 									Steps ({flatSteps().length})
 								</div>
 								<div class="space-y-2">
@@ -263,7 +263,7 @@ export function DetailsPanel(props: DetailsPanelProps) {
 						{/* Browser Spans section */}
 						<Show when={flatBrowserSpans().length > 0}>
 							<div>
-								<div class="eyebrow text-gray-500 mb-2">
+								<div class="eyebrow text-ink-muted mb-2">
 									Browser Spans ({flatBrowserSpans().length})
 								</div>
 								<div class="space-y-2">
@@ -298,7 +298,7 @@ export function DetailsPanel(props: DetailsPanelProps) {
 						{/* External Spans section */}
 						<Show when={flatExternalSpans().length > 0}>
 							<div>
-								<div class="eyebrow text-gray-500 mb-2">
+								<div class="eyebrow text-ink-muted mb-2">
 									External Spans ({flatExternalSpans().length})
 								</div>
 								<div class="space-y-2">
@@ -329,7 +329,7 @@ export function DetailsPanel(props: DetailsPanelProps) {
 								flatExternalSpans().length === 0
 							}
 						>
-							<div class="text-gray-400 text-sm text-center py-4">
+							<div class="text-ink-muted text-sm text-center py-4">
 								No active steps or spans at this time
 							</div>
 						</Show>

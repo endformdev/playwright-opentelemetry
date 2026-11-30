@@ -81,8 +81,8 @@ export function TraceViewerSkeleton(props: TraceViewerSkeletonProps) {
 	);
 
 	const player = () => (
-		<div class="flex h-full flex-col bg-white">
-			<div class="relative min-h-0 flex-1 bg-gray-100 p-3">
+		<div class="flex h-full flex-col bg-surface">
+			<div class="relative min-h-0 flex-1 bg-surface-stage p-3">
 				<Show when={props.comparisonLabel} fallback={<ScreenshotSkeleton />}>
 					{(label) => (
 						<ComparisonScreens
@@ -130,7 +130,7 @@ export function TraceViewerSkeleton(props: TraceViewerSkeletonProps) {
 			role="status"
 			aria-label="Loading trace"
 			data-testid="trace-viewer-skeleton"
-			class="flex h-full w-full flex-col bg-white"
+			class="flex h-full w-full flex-col bg-surface"
 			style={skeletonPhaseStyle()}
 		>
 			<span class="sr-only">{props.message}</span>
@@ -171,7 +171,7 @@ export function ScreenshotSkeleton() {
 			data-testid="screenshot-skeleton"
 		>
 			<div
-				class="skeleton aspect-video bg-gray-200"
+				class="skeleton aspect-video bg-hairline"
 				style={{ width: "min(100cqw, 100cqh * 16 / 9)" }}
 			/>
 		</div>
@@ -182,7 +182,7 @@ export function ScreenshotSkeleton() {
 function SplitHandle(props: { direction: "horizontal" | "vertical" }) {
 	return (
 		<div
-			class="flex-shrink-0 bg-gray-200 bg-clip-content"
+			class="flex-shrink-0 bg-hairline bg-clip-content"
 			classList={{
 				"w-1 px-[1.5px]": props.direction === "horizontal",
 				"h-1 py-[1.5px]": props.direction === "vertical",
@@ -194,7 +194,7 @@ function SplitHandle(props: { direction: "horizontal" | "vertical" }) {
 function HeaderSkeleton() {
 	return (
 		<div
-			class="flex-shrink-0 border-b border-gray-200 bg-white px-4 py-3"
+			class="flex-shrink-0 border-b border-hairline bg-surface px-4 py-3"
 			aria-hidden="true"
 		>
 			<div class="flex items-center gap-4">
@@ -222,7 +222,7 @@ function HeaderSkeleton() {
 /** The player's control bar: transport, speed, step and the embedder's action */
 function ControlBarSkeleton(props: { hasAction: boolean }) {
 	return (
-		<div class="flex h-12 flex-shrink-0 items-center gap-3 border-t border-gray-200 bg-white px-3">
+		<div class="flex h-12 flex-shrink-0 items-center gap-3 border-t border-hairline bg-surface px-3">
 			<div class="flex flex-shrink-0 items-center gap-0.5">
 				<div class="skeleton h-8 w-8 rounded-md" />
 				<div class="skeleton h-8 w-8 rounded-md" />
@@ -243,7 +243,7 @@ function ControlBarSkeleton(props: { hasAction: boolean }) {
 /** The step ruler: its track, then its time ticks */
 function RulerSkeleton() {
 	return (
-		<div class="relative flex-shrink-0 border-b border-gray-200 bg-white">
+		<div class="relative flex-shrink-0 border-b border-hairline bg-surface">
 			<div class="relative mx-3 h-[52px]">
 				<div class="skeleton absolute inset-x-0 top-2 h-3 rounded-[3px]" />
 				<div class="absolute inset-x-0 top-8 flex justify-between">
@@ -303,14 +303,14 @@ const SPAN_PANEL_BARS: Record<
 /** A span timeline panel, with a few bars in place of its spans */
 function SpanPanelSkeleton(props: { panel: "steps" | "browser" | "external" }) {
 	return (
-		<div class="relative h-full overflow-hidden bg-gray-50 py-3">
+		<div class="relative h-full overflow-hidden bg-surface-subtle py-3">
 			<For each={SPAN_PANEL_BARS[props.panel]}>
 				{(bars) => (
 					<div class="relative mx-3 h-7">
 						<For each={bars}>
 							{([left, width]) => (
 								<div
-									class="skeleton absolute inset-y-0.5 rounded-xs bg-gray-200"
+									class="skeleton absolute inset-y-0.5 rounded-xs bg-fill-track"
 									style={{ left: `${left}%`, width: `${width}%` }}
 								/>
 							)}
@@ -325,7 +325,7 @@ function SpanPanelSkeleton(props: { panel: "steps" | "browser" | "external" }) {
 /** The details sidebar: a screenshot, then a list of steps */
 function DetailsSkeleton() {
 	return (
-		<div class="h-full space-y-6 bg-white p-4">
+		<div class="h-full space-y-6 bg-surface p-4">
 			<div class="skeleton aspect-video w-full rounded-md" />
 			<div>
 				<div class="skeleton mb-3 h-2.5 w-16" />

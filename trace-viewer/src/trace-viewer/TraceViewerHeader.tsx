@@ -75,7 +75,7 @@ export function TraceViewerHeader(props: TraceViewerHeaderProps) {
 
 	return (
 		<header
-			class="flex-shrink-0 border-b border-gray-200 bg-white px-4 py-3"
+			class="flex-shrink-0 border-b border-hairline bg-surface px-4 py-3"
 			data-testid="trace-viewer-header"
 		>
 			<div class="flex items-center gap-4">
@@ -86,25 +86,25 @@ export function TraceViewerHeader(props: TraceViewerHeaderProps) {
 					<div class="flex items-baseline gap-2">
 						{testInfo.describes.length > 0 && (
 							<span
-								class="text-gray-500 text-sm truncate"
+								class="text-ink-muted text-sm truncate"
 								data-testid="test-describes"
 							>
 								{testInfo.describes.join(" › ")}{" "}
-								<span class="text-gray-400">›</span>
+								<span class="text-ink-muted">›</span>
 							</span>
 						)}
 						<span
-							class="font-semibold text-gray-900 truncate"
+							class="font-semibold text-ink truncate"
 							data-testid="test-name"
 						>
 							{testInfo.name}
 						</span>
 					</div>
-					<div class="flex items-center gap-3 text-xs text-gray-500">
+					<div class="flex items-center gap-3 text-xs text-ink-muted">
 						<span class="font-mono truncate" data-testid="test-file-location">
 							{testInfo.file}:{testInfo.line}
 						</span>
-						<span class="text-gray-300">|</span>
+						<span class="text-hairline-strong">|</span>
 						<span class="font-mono">{duration()}ms</span>
 					</div>
 				</div>
@@ -133,20 +133,20 @@ export function TraceViewerHeader(props: TraceViewerHeaderProps) {
 						when={props.hoverTimeMs()}
 						fallback={
 							<div>
-								<div class="text-sm font-mono text-gray-300">--</div>
-								<div class="text-xs font-mono text-gray-200">--</div>
+								<div class="text-sm font-mono text-hairline-strong">--</div>
+								<div class="text-xs font-mono text-hairline-strong">--</div>
 							</div>
 						}
 					>
 						{(time) => (
 							<div>
 								<div
-									class="text-sm font-mono text-gray-900"
+									class="text-sm font-mono text-ink"
 									data-testid="header-time"
 								>
 									{Math.round(time())}ms
 								</div>
-								<div class="text-xs font-mono text-gray-400">
+								<div class="text-xs font-mono text-ink-muted">
 									{formatAbsoluteTime(time())}
 								</div>
 							</div>
@@ -168,11 +168,17 @@ const STATUS_PILLS: Record<
 	TestStatus,
 	{ class: string; icon: typeof CircleX }
 > = {
-	passed: { class: "bg-emerald-50 text-emerald-700", icon: CircleCheck },
-	failed: { class: "bg-red-50 text-red-700", icon: CircleX },
-	timedOut: { class: "bg-red-50 text-red-700", icon: Timer },
-	interrupted: { class: "bg-amber-50 text-amber-700", icon: TriangleAlert },
-	skipped: { class: "bg-gray-100 text-gray-600", icon: Minus },
+	passed: {
+		class: "bg-surface-success text-ink-success-strong",
+		icon: CircleCheck,
+	},
+	failed: { class: "bg-surface-danger text-ink-danger-strong", icon: CircleX },
+	timedOut: { class: "bg-surface-danger text-ink-danger-strong", icon: Timer },
+	interrupted: {
+		class: "bg-surface-warning text-ink-warning-strong",
+		icon: TriangleAlert,
+	},
+	skipped: { class: "bg-surface-strong text-ink-secondary", icon: Minus },
 };
 
 function StatusPill(props: { status: TestStatus }) {

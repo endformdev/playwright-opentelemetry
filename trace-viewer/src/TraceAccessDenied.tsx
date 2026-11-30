@@ -22,14 +22,14 @@ export function TraceAccessDenied(props: TraceAccessDeniedProps) {
 	return (
 		<div class="flex-1 flex items-center justify-center px-4">
 			<div class="w-full max-w-md text-center">
-				<h1 class="text-xl font-semibold tracking-tight text-gray-900">
+				<h1 class="text-xl font-medium tracking-[-0.03em] text-ink">
 					{copy().title}
 				</h1>
-				<p class="mt-3 text-sm text-gray-600">{copy().explanation}</p>
-				<p class="mt-1 text-sm text-gray-600">{GET_A_NEW_LINK}</p>
+				<p class="mt-3 text-sm text-ink-secondary">{copy().explanation}</p>
+				<p class="mt-1 text-sm text-ink-secondary">{GET_A_NEW_LINK}</p>
 				<button
 					type="button"
-					class="mt-6 text-sm font-medium text-gray-500 underline underline-offset-2 hover:text-gray-900"
+					class="mt-6 text-sm font-medium text-ink-muted underline underline-offset-2 hover:text-ink"
 					onClick={props.onLoadAnother}
 				>
 					Load a different trace

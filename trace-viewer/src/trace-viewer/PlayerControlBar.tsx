@@ -64,7 +64,7 @@ const ACTION_BUTTONS: Record<
 };
 
 const BUTTON_CLASS =
-	"inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-gray-600 transition-colors enabled:hover:bg-gray-100 enabled:hover:text-gray-900 disabled:cursor-default disabled:opacity-40";
+	"inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-ink-secondary transition-colors enabled:hover:bg-surface-strong enabled:hover:text-ink disabled:cursor-default disabled:opacity-40";
 
 /**
  * The player's one row of controls, under the screenshot: the transport
@@ -101,7 +101,7 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 
 	return (
 		<div
-			class="flex h-12 flex-shrink-0 items-center gap-3 border-t border-gray-200 bg-white px-3"
+			class="flex h-12 flex-shrink-0 items-center gap-3 border-t border-hairline bg-surface px-3"
 			data-testid="player-control-bar"
 		>
 			<div
@@ -116,7 +116,8 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 					classList={{
 						"bg-fill-playhead text-gray-950 hover:bg-fill-playhead/90":
 							props.playing,
-						"bg-gray-900 text-white hover:bg-gray-900/90": !props.playing,
+						"bg-fill-primary text-ink-inverse hover:bg-fill-primary/90":
+							!props.playing,
 					}}
 					aria-label={props.playing ? "Pause" : "Play"}
 					title={props.playing ? "Pause (Space)" : "Play (Space)"}
@@ -136,7 +137,7 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 				{navigationButton(1)}
 				<button
 					type="button"
-					class="ml-0.5 inline-flex h-7 min-w-9 flex-shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-[11px] tabular-nums text-gray-500 ring-1 ring-gray-200 transition-colors hover:text-gray-900 hover:ring-gray-300"
+					class="ml-0.5 inline-flex h-7 min-w-9 flex-shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-[11px] tabular-nums text-ink-muted ring-1 ring-hairline transition-colors hover:text-ink hover:ring-hairline-strong"
 					aria-label="Playback speed"
 					title="Playback speed: click to change"
 					data-testid="playback-speed"
@@ -151,9 +152,9 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 						classList={{
 							"bg-fill-playhead text-gray-950 ring-fill-playhead":
 								props.holding,
-							"text-gray-900 ring-gray-300 hover:ring-gray-400":
+							"text-ink ring-hairline-strong hover:ring-fill-neutral":
 								!!props.holds && !props.holding,
-							"text-gray-400 ring-gray-200 hover:text-gray-700 hover:ring-gray-300":
+							"text-ink-muted ring-hairline hover:text-ink-secondary hover:ring-hairline-strong":
 								!props.holds,
 						}}
 						aria-label="Hold on each action"
@@ -171,8 +172,8 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 			<Show when={props.stopCount > 0}>
 				<button
 					type="button"
-					class="min-w-10 flex-shrink-0 text-left font-mono text-[11px] tabular-nums text-gray-500 transition-colors"
-					classList={{ "hover:text-gray-800": !active() }}
+					class="min-w-10 flex-shrink-0 text-left font-mono text-[11px] tabular-nums text-ink-muted transition-colors"
+					classList={{ "hover:text-ink": !active() }}
 					data-testid="step-viewer-position"
 					data-active={active() ? "true" : undefined}
 					title={
@@ -215,10 +216,10 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 							return (
 								<button
 									type="button"
-									class="relative h-8 flex-shrink-0 overflow-hidden rounded bg-white transition"
+									class="relative h-8 flex-shrink-0 overflow-hidden rounded bg-surface transition"
 									classList={{
 										"ring-2 ring-fill-playhead": shown(),
-										"opacity-50 ring-1 ring-gray-300 hover:opacity-100":
+										"opacity-50 ring-1 ring-hairline-strong hover:opacity-100":
 											!shown(),
 									}}
 									aria-label={`Page ${page.number}`}
@@ -255,7 +256,7 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 				<button
 					type="button"
 					class={BUTTON_CLASS}
-					classList={{ "bg-gray-100 text-gray-900": !!props.comparisonShown }}
+					classList={{ "bg-surface-strong text-ink": !!props.comparisonShown }}
 					aria-label={
 						props.comparisonShown ? "Hide comparison" : "Show comparison"
 					}
@@ -330,26 +331,23 @@ function StepLine(props: {
 			<Show when={highlightedParent()}>
 				{(parent) => (
 					<span
-						class="text-gray-500"
+						class="text-ink-muted"
 						data-testid="step-viewer-highlighted-parent"
 					>
 						{parent().title} ›{" "}
 					</span>
 				)}
 			</Show>
-			<span
-				class="font-semibold text-gray-900"
-				data-testid="step-viewer-step-title"
-			>
+			<span class="font-semibold text-ink" data-testid="step-viewer-step-title">
 				<StepTitleText
 					title={props.step.title}
-					emphasisColor={`color-mix(in srgb, ${color()} 65%, black)`}
+					emphasisColor={`color-mix(in srgb, ${color()} 65%, var(--color-ink))`}
 				/>
 			</span>
 			<Show when={props.step.subtitle}>
 				{(subtitle) => (
 					<code
-						class="ml-2 font-mono text-xs text-gray-500"
+						class="ml-2 font-mono text-xs text-ink-muted"
 						data-testid="step-viewer-step-subtitle"
 					>
 						{subtitle()}

@@ -4,6 +4,22 @@
 		<meta charset="UTF-8" />
 		<link rel="icon" type="image/svg+xml" href="./traceviewer.svg" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<!-- The viewer is light or dark with the system. -->
+		<meta name="color-scheme" content="light dark" />
+		<script>
+			// An embedding page that doesn't follow the system pins the viewer to
+			// its own look with ?theme=light or ?theme=dark. Set before the first
+			// paint, so the viewer never shows in the other one.
+			{
+				const theme = new URLSearchParams(location.search)
+					.get("theme")
+					?.trim()
+					.toLowerCase();
+				if (theme === "light" || theme === "dark") {
+					document.documentElement.style.colorScheme = theme;
+				}
+			}
+		</script>
 		<title>Playwright OpenTelemetry Trace Viewer</title>
 	</head>
 	<body>

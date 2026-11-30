@@ -77,7 +77,7 @@ export function SpanTimelinePanel(props: SpanTimelinePanelProps) {
 
 	return (
 		<div
-			class="relative h-full flex flex-col bg-gray-50 overflow-hidden"
+			class="relative h-full flex flex-col bg-surface-subtle overflow-hidden"
 			role="region"
 			aria-label={props.definition.title}
 		>

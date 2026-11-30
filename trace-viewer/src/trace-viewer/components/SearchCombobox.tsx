@@ -203,23 +203,23 @@ export function SearchCombobox(props: SearchComboboxProps) {
 		>
 			<Combobox.Control class="relative flex items-center">
 				<div class="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
-					<Search size={16} class="text-gray-400" />
+					<Search size={16} class="text-ink-muted" />
 				</div>
 
 				<Combobox.Input
 					ref={inputRef}
 					onFocus={() => setIsFocused(true)}
 					onBlur={() => setIsFocused(false)}
-					class="w-full pl-9 pr-8 py-1.5 text-sm border border-gray-300 rounded-md 
-                 bg-gray-50 focus:bg-white
-                 focus:ring-4 focus:ring-gray-950/10 focus:outline-1 focus:-outline-offset-1 focus:outline-gray-950/50"
+					class="w-full pl-9 pr-8 py-1.5 text-sm border border-hairline-strong rounded-md 
+                 bg-surface-subtle focus:bg-surface
+                 focus:ring-4 focus:ring-focus/10 focus:outline-1 focus:-outline-offset-1 focus:outline-focus/50"
 					placeholder={props.placeholder || "Search spans..."}
 				/>
 
 				{/* Keyboard shortcut hint */}
 				<Show when={!isFocused() && !localValue()}>
 					<div class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">
-						<kbd class="px-1.5 py-0.5 text-xs font-mono text-gray-400 bg-gray-100 border border-gray-300 rounded-sm">
+						<kbd class="px-1.5 py-0.5 text-xs font-mono text-ink-muted bg-surface-strong border border-hairline-strong rounded-sm">
 							/
 						</kbd>
 					</div>
@@ -229,23 +229,23 @@ export function SearchCombobox(props: SearchComboboxProps) {
 					<button
 						type="button"
 						onClick={handleClear}
-						class="absolute right-2 top-1/2 -translate-y-1/2 p-1 hover:bg-gray-200 rounded"
+						class="absolute right-2 top-1/2 -translate-y-1/2 p-1 hover:bg-surface-strong rounded"
 						aria-label="Clear search"
 						title="Clear search"
 					>
-						<X size={14} class="text-gray-500" />
+						<X size={14} class="text-ink-muted" />
 					</button>
 				</Show>
 			</Combobox.Control>
 
 			<Portal>
 				<Combobox.Positioner>
-					<Combobox.Content class="mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-96 overflow-y-auto z-50">
+					<Combobox.Content class="mt-1 bg-surface border border-hairline-strong rounded-lg shadow-lg max-h-96 overflow-y-auto z-50">
 						<Show
 							when={collection().items.length > 0}
 							fallback={
 								<Show when={localValue()}>
-									<div class="px-4 py-3 text-sm text-gray-500">
+									<div class="px-4 py-3 text-sm text-ink-muted">
 										No results found
 									</div>
 								</Show>
@@ -255,8 +255,8 @@ export function SearchCombobox(props: SearchComboboxProps) {
 								{(item) => (
 									<Combobox.Item
 										item={item}
-										class="w-full text-left px-4 py-2 border-b border-gray-100 last:border-b-0
-                           data-[highlighted]:bg-gray-100 cursor-pointer"
+										class="w-full text-left px-4 py-2 border-b border-hairline-subtle last:border-b-0
+                           data-[highlighted]:bg-surface-strong cursor-pointer"
 									>
 										<Combobox.ItemText class="text-sm font-mono">
 											{highlightMatches(
@@ -264,7 +264,7 @@ export function SearchCombobox(props: SearchComboboxProps) {
 												item.ranges,
 											)}
 										</Combobox.ItemText>
-										<div class="text-xs text-gray-500 mt-0.5 truncate">
+										<div class="text-xs text-ink-muted mt-0.5 truncate">
 											{item.spanTitle}
 										</div>
 									</Combobox.Item>
@@ -272,7 +272,7 @@ export function SearchCombobox(props: SearchComboboxProps) {
 							</For>
 
 							<Show when={props.results.length > MAX_RESULTS}>
-								<div class="px-4 py-2 text-xs text-gray-400 bg-gray-50 border-t border-gray-200">
+								<div class="px-4 py-2 text-xs text-ink-muted bg-surface-subtle border-t border-hairline">
 									Showing {MAX_RESULTS} of {props.results.length} results
 								</div>
 							</Show>

@@ -212,11 +212,11 @@ export class TimelineRulerComponent {
 		this.bar = this.root.getByTestId("step-ruler-bar");
 		this.steps = this.root.getByTestId("step-ruler-step");
 		this.highlightedSteps = this.steps.and(
-			this.root.locator(".bg-gray-900\\/25"),
+			this.root.locator("[data-highlighted]"),
 		);
 		this.hooks = this.root.getByTestId("step-ruler-hooks");
 		this.highlightedHooks = this.hooks.and(
-			this.root.locator(".bg-gray-900\\/25"),
+			this.root.locator("[data-highlighted]"),
 		);
 		this.fill = this.root.getByTestId("step-ruler-fill");
 		this.playhead = this.root.getByTestId("step-ruler-playhead");

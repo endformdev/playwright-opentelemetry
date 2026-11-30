@@ -5,14 +5,15 @@ export const NON_PLAYWRIGHT_STEP_COLOR = getResourceColor("other");
 
 /**
  * A clearly different hue for each depth, so nesting reads at a glance: blue
- * at the test, ending on Endform's aubergine before starting over.
+ * at the test, ending on aubergine before starting over. The aubergine is
+ * lifted on dark, where it would sink into the panel behind it.
  */
 const STEP_DEPTH_COLORS = [
 	"#2f7bc8",
 	"#4a4fc4",
 	"#8b45bd",
 	"#bf4fa6",
-	"#5a2a66",
+	"light-dark(#5a2a66, #7d5a86)",
 ];
 
 export function getStepDepthColor(depth: number): string {

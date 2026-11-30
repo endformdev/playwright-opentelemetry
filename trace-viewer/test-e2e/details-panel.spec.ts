@@ -44,7 +44,7 @@ test("only the focused card opens by default; the others open on demand", async 
 		"Duration:",
 	);
 	// Opening a card leaves the selection where it was
-	await expect(focused).toHaveClass(/ring-blue-200/);
+	await expect(focused).toHaveAttribute("data-focused", "true");
 
 	// A card opened by hand stays open as the selection moves away and back.
 	// Click Checkout at 800ms, while Click is still running.
@@ -53,7 +53,7 @@ test("only the focused card opens by default; the others open on demand", async 
 	await groupBar.click({
 		position: { x: groupBox.width * 0.3, y: groupBox.height / 2 },
 	});
-	await expect(group).toHaveClass(/ring-blue-200/);
+	await expect(group).toHaveAttribute("data-focused", "true");
 	await expect(focused).toHaveAttribute("data-expanded", "false");
 	await viewer.steps.spanById(clickId).click();
 	await expect(group).toHaveAttribute("data-expanded", "true");

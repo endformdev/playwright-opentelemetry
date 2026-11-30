@@ -88,7 +88,7 @@ export default function App() {
 				</div>
 			)}
 		>
-			<div class="flex h-screen w-screen">
+			<div class="flex h-screen w-screen bg-surface text-ink">
 				<Switch
 					fallback={
 						<TraceLoadInterface

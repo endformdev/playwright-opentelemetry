@@ -210,7 +210,7 @@ export function ScreenshotFilmstrip(props: ScreenshotFilmstripProps) {
 	return (
 		<div
 			ref={rootRef}
-			class="relative h-full overflow-y-auto overflow-x-hidden bg-gray-100"
+			class="relative h-full overflow-y-auto overflow-x-hidden bg-surface-stage"
 			role="region"
 			aria-label="Screenshots"
 			data-testid="step-viewer-filmstrip"
@@ -238,7 +238,7 @@ export function ScreenshotFilmstrip(props: ScreenshotFilmstripProps) {
 					<Show
 						when={pages().length > 0}
 						fallback={
-							<div class="flex h-24 items-center justify-center text-sm text-gray-400">
+							<div class="flex h-24 items-center justify-center text-sm text-ink-muted">
 								{props.screenshotsLoading
 									? "Loading screenshots..."
 									: "No screenshots available"}
@@ -268,7 +268,7 @@ export function ScreenshotFilmstrip(props: ScreenshotFilmstripProps) {
 					</Show>
 					<Show when={pointerLine() !== null}>
 						<div
-							class="pointer-events-none absolute -inset-y-1 z-30 w-px bg-gray-900"
+							class="pointer-events-none absolute -inset-y-1 z-30 w-px bg-fill-primary"
 							style={{ left: `${pointerLine()}%` }}
 						/>
 					</Show>
@@ -280,7 +280,7 @@ export function ScreenshotFilmstrip(props: ScreenshotFilmstripProps) {
 					<Portal>
 						<div
 							aria-hidden="true"
-							class="pointer-events-none fixed z-50 overflow-hidden rounded-lg bg-white shadow-xl ring-1 ring-gray-300"
+							class="pointer-events-none fixed z-50 overflow-hidden rounded-lg bg-surface shadow-xl ring-1 ring-hairline-strong"
 							style={{
 								left: `${current().left}px`,
 								top: `${current().top}px`,
@@ -300,7 +300,7 @@ export function ScreenshotFilmstrip(props: ScreenshotFilmstripProps) {
 								}
 							/>
 							<div
-								class="truncate border-t border-gray-200 px-2 text-[11px] text-gray-700"
+								class="truncate border-t border-hairline px-2 text-[11px] text-ink-secondary"
 								style={{ "line-height": `${ZOOM_CAPTION_HEIGHT_PX - 1}px` }}
 								data-testid="screenshot-zoom-caption"
 							>
