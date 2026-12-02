@@ -14,26 +14,9 @@ const SPEC_FILE = "step-fields.spec.ts";
 const TRACE_FILE = "traces/playwright-opentelemetry.json";
 const PARAM_PREFIX = "test.step.param.";
 
-/**
- * A step as Endform's runner reads it from Playwright's `stepBegin` event:
- * the fields of its `StepStarted`. `extra` holds the event's other fields
- * that Playwright set: `subtitle` and, from 1.63, `params`.
- */
-interface StepStarted {
-	id: string;
-	parentStepId?: string;
-	title: string;
-	category: string;
-	startTimeMs: number;
-	location?: { file: string; line: number; column: number };
-	extra: { subtitle?: string; params?: unknown };
-}
-
 interface Attempt {
 	test: TestCase;
 	result: TestResult;
-	steps: StepStarted[];
-	ids: Map<TestStep, string>;
 }
 
 /** A step's fields as a test model reads them, wherever they came from. */
@@ -62,59 +45,24 @@ interface StepNode {
  */
 export default class StepFieldsReporter implements Reporter {
 	private rootDir = "";
-	private attempts = new Map<string, Attempt>();
+	private lastAttempts = new Map<string, Attempt>();
 	private problems: string[] = [];
 
 	onBegin(config: FullConfig): void {
 		this.rootDir = config.rootDir;
 	}
 
-	onStepBegin(test: TestCase, result: TestResult, step: TestStep): void {
-		if (!test.location.file.endsWith(SPEC_FILE)) {
-			return;
+	onTestEnd(test: TestCase, result: TestResult): void {
+		// Only a test's last attempt keeps its trace ZIP.
+		if (test.location.file.endsWith(SPEC_FILE)) {
+			this.lastAttempts.set(test.id, { test, result });
 		}
-		const key = `${test.id}:${result.retry}`;
-		let attempt = this.attempts.get(key);
-		if (!attempt) {
-			attempt = { test, result, steps: [], ids: new Map() };
-			this.attempts.set(key, attempt);
-		}
-
-		const id = `step-${attempt.steps.length + 1}`;
-		attempt.ids.set(step, id);
-		const parentStepId = step.parent ? attempt.ids.get(step.parent) : undefined;
-		const extra: StepStarted["extra"] = {};
-		if (step.subtitle !== undefined) extra.subtitle = step.subtitle;
-		if (step.params !== undefined) extra.params = step.params;
-		attempt.steps.push({
-			id,
-			...(parentStepId && { parentStepId }),
-			title: step.title,
-			category: step.category,
-			startTimeMs: step.startTime.getTime(),
-			...(step.location && {
-				location: {
-					file: step.location.file,
-					line: step.location.line,
-					column: step.location.column,
-				},
-			}),
-			extra,
-		});
 	}
 
 	async onEnd(): Promise<{ status?: FullResult["status"] } | undefined> {
 		// The reporter writes each test's trace ZIP in its own `onEnd`, which
-		// runs before this one. Only a test's last attempt keeps its ZIP.
-		const lastAttempts = new Map<string, Attempt>();
-		for (const attempt of this.attempts.values()) {
-			const last = lastAttempts.get(attempt.test.id);
-			if (!last || last.result.retry < attempt.result.retry) {
-				lastAttempts.set(attempt.test.id, attempt);
-			}
-		}
-
-		for (const attempt of lastAttempts.values()) {
+		// runs before this one.
+		for (const attempt of this.lastAttempts.values()) {
 			const trace = await readTrace(attempt.test);
 			if (!trace) {
 				this.problems.push(`${attempt.test.title}: no trace ZIP`);
@@ -137,7 +85,11 @@ export default class StepFieldsReporter implements Reporter {
 	}
 
 	private compare(attempt: Attempt, trace: OtlpExport): void {
-		const body = this.reportedTree(attempt.steps);
+		// Playwright builds a result's steps from its `stepBegin` events, field
+		// for field, as Endform's runner reads them.
+		const body = this.reportedTree(attempt.result.steps).filter(
+			(root) => root.fields.category !== "hook",
+		);
 		// The reporter leaves out its fixture's steps, and puts the test's
 		// call site in place of its request wrapper: neither may be in the
 		// test body, where the runner reads steps.
@@ -163,31 +115,23 @@ export default class StepFieldsReporter implements Reporter {
 		}
 	}
 
-	/** The steps as the runner keeps them: the roots that aren't hooks. */
-	private reportedTree(steps: StepStarted[]): StepNode[] {
-		const nodes = new Map<string, StepNode>();
-		const roots: StepNode[] = [];
-		for (const step of steps) {
-			const node: StepNode = {
-				fields: {
-					title: step.title,
-					category: step.category,
-					// An empty subtitle reads as none.
-					subtitle: step.extra.subtitle || undefined,
-					params: paramTexts(step.extra.params),
-					startTimeMs: step.startTimeMs,
-					location: step.location && {
-						...step.location,
-						file: relativeFile(this.rootDir, step.location.file),
-					},
+	private reportedTree(steps: TestStep[]): StepNode[] {
+		return steps.map((step) => ({
+			fields: {
+				title: step.title,
+				category: step.category,
+				// An empty subtitle reads as none.
+				subtitle: step.subtitle || undefined,
+				params: paramTexts(step.params),
+				startTimeMs: step.startTime.getTime(),
+				location: step.location && {
+					file: relativeFile(this.rootDir, step.location.file),
+					line: step.location.line,
+					column: step.location.column,
 				},
-				steps: [],
-			};
-			nodes.set(step.id, node);
-			const parent = step.parentStepId && nodes.get(step.parentStepId);
-			(parent ? parent.steps : roots).push(node);
-		}
-		return roots.filter((root) => root.fields.category !== "hook");
+			},
+			steps: this.reportedTree(step.steps),
+		}));
 	}
 }
 
