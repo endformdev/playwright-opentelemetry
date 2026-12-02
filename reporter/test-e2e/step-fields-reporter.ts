@@ -12,19 +12,13 @@ import { BlobReader, TextWriter, ZipReader } from "@zip.js/zip.js";
 
 const SPEC_FILE = "step-fields.spec.ts";
 const TRACE_FILE = "traces/playwright-opentelemetry.json";
-/** Where to record the corpus, when set. */
-const CORPUS_DIR_ENV = "STEP_FIELDS_CORPUS_DIR";
-/** What the corpus says the config's directory is, in place of this machine's. */
-const CORPUS_CONFIG_DIR = "/workspace";
 
 /**
  * A step as Endform's runner reads it from Playwright's `stepBegin` event:
- * the shape of its `StepStarted`. `extra` holds the event's other fields
+ * the fields of its `StepStarted`. `extra` holds the event's other fields
  * that Playwright set: `subtitle` and, from 1.63, `params`.
  */
 interface StepStarted {
-	test: { describes: string[]; caseName: string; retry: number };
-	testId: string;
 	id: string;
 	parentStepId?: string;
 	title: string;
@@ -63,25 +57,14 @@ interface StepNode {
  * and builds test models from the spans later, so both have to be the same
  * steps, in the same tree, with the same fields: the tree of steps outside
  * hooks, with the steps inside each in the order they started.
- *
- * With STEP_FIELDS_CORPUS_DIR set, it also records, for each test, the steps
- * as the runner gets them and the trace the reporter wrote, for Endform's
- * round-trip test. See ../scripts/capture-step-fields.ts.
  */
 export default class StepFieldsReporter implements Reporter {
 	private rootDir = "";
-	private configDir = "";
-	private version = "";
 	private attempts = new Map<string, Attempt>();
 	private problems: string[] = [];
 
 	onBegin(config: FullConfig): void {
 		this.rootDir = config.rootDir;
-		// The `rootDir` is the `testDir`. The fixture's files are outside it.
-		this.configDir = config.configFile
-			? path.dirname(config.configFile)
-			: config.rootDir;
-		this.version = config.version;
 	}
 
 	onStepBegin(test: TestCase, result: TestResult, step: TestStep): void {
@@ -102,8 +85,6 @@ export default class StepFieldsReporter implements Reporter {
 		if (step.subtitle !== undefined) extra.subtitle = step.subtitle;
 		if (step.params !== undefined) extra.params = step.params;
 		attempt.steps.push({
-			test: { describes: [], caseName: test.title, retry: result.retry },
-			testId: test.id,
 			id,
 			...(parentStepId && { parentStepId }),
 			title: step.title,
@@ -131,7 +112,6 @@ export default class StepFieldsReporter implements Reporter {
 			}
 		}
 
-		const corpusDir = process.env[CORPUS_DIR_ENV];
 		for (const attempt of lastAttempts.values()) {
 			const trace = await readTrace(attempt.test);
 			if (!trace) {
@@ -139,9 +119,6 @@ export default class StepFieldsReporter implements Reporter {
 				continue;
 			}
 			this.compare(attempt, trace);
-			if (corpusDir) {
-				await this.writeCorpusFile(corpusDir, attempt, trace);
-			}
 		}
 
 		if (this.problems.length === 0) {
@@ -158,7 +135,20 @@ export default class StepFieldsReporter implements Reporter {
 	}
 
 	private compare(attempt: Attempt, trace: OtlpExport): void {
-		const reported = lines(this.reportedTree(attempt.steps));
+		const body = this.reportedTree(attempt.steps);
+		// The reporter leaves out its fixture's steps, and puts the test's
+		// call site in place of its request wrapper: neither may be in the
+		// test body, where the runner reads steps.
+		for (const step of descendants(body)) {
+			const file = step.fields.location?.file ?? "";
+			if (file.startsWith("node:") || /(^|\/)dist\//.test(file)) {
+				this.problems.push(
+					`${attempt.test.title}: "${step.fields.title}" is located in ${file}`,
+				);
+			}
+		}
+
+		const reported = lines(body);
 		const written = lines(spanTree(trace));
 		const length = Math.max(reported.length, written.length);
 		for (let index = 0; index < length; index++) {
@@ -199,29 +189,6 @@ export default class StepFieldsReporter implements Reporter {
 			(parent ? parent.steps : roots).push(node);
 		}
 		return roots.filter((root) => root.fields.category !== "hook");
-	}
-
-	private async writeCorpusFile(
-		corpusDir: string,
-		attempt: Attempt,
-		trace: OtlpExport,
-	): Promise<void> {
-		const corpus = {
-			playwrightVersion: this.version,
-			rootDir: this.rootDir,
-			test: attempt.test.title,
-			steps: attempt.steps,
-			trace,
-		};
-		const json = JSON.stringify(corpus, null, "\t")
-			.split(this.configDir)
-			.join(CORPUS_CONFIG_DIR);
-		const dir = path.join(corpusDir, `playwright-${this.version}`);
-		await fs.mkdir(dir, { recursive: true });
-		await fs.writeFile(
-			path.join(dir, `${slug(attempt.test.title)}.json`),
-			`${json}\n`,
-		);
 	}
 }
 
@@ -345,6 +312,10 @@ function locationOf(
 	};
 }
 
+function descendants(steps: StepNode[]): StepNode[] {
+	return steps.flatMap((step) => [step, ...descendants(step.steps)]);
+}
+
 /** Each step in the tree, a step and then the steps inside it, as a line. */
 function lines(steps: StepNode[], depth = 0): string[] {
 	return steps.flatMap((step) => [
@@ -360,11 +331,4 @@ function lines(steps: StepNode[], depth = 0): string[] {
 function relativeFile(rootDir: string, file: string): string {
 	const relative = path.isAbsolute(file) ? path.relative(rootDir, file) : file;
 	return relative.replace(/\\/g, "/");
-}
-
-function slug(title: string): string {
-	return title
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-|-$/g, "");
 }
