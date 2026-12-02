@@ -115,30 +115,6 @@ window.addEventListener("message", (event) => {
 
 Without `view` or `panels`, the viewer settings saved in the browser decide what is shown. With them, the URL decides instead: saved settings are ignored for that page, and changes made in the settings menu there are not saved. Unknown panel names are ignored. A `panels` list with no known names falls back to `view`, and an unknown `view` falls back to the saved settings. A listed panel is still hidden when the trace has no data for it. Sections with no data are disabled in the settings menu.
 
-## Show another trace in an embedded viewer
-
-A page that embeds the viewer can show another trace in the same iframe without loading the viewer again, which is much quicker than changing the iframe's `src`. Post it a `trace-viewer:load` message with the new trace's query parameters as `search`:
-
-```ts
-const search = new URLSearchParams({
-	traceSource: "https://api.example.com/v1/{traceId}",
-	traceToken: token,
-	compareSource: "https://api.example.com/v1/{passingTraceId}",
-	compareToken: compareToken,
-	compareLabel: "Last passing run",
-});
-search.append("highlight", "span:0af7651916cd43dd~label:Failed here");
-
-iframe.contentWindow.postMessage(
-	{ type: "trace-viewer:load", search: search.toString() },
-	"https://trace.endform.dev",
-);
-```
-
-The message replaces the trace on show, its comparison and its highlights, read just as from the URL: `traceSource`, `traceToken`, `compareSource`, `compareToken`, `compareLabel` and `highlight`. One it leaves out is gone, so a message without `compareSource` shows the trace without a comparison. Other parameters, such as `view`, `panels`, `action` and `theme`, are ignored: how the viewer looks stays as the URL it was opened with set it. A message without a `traceSource` is ignored too.
-
-The viewer writes the new parameters to its URL, replacing its history entry rather than adding one, so the embedding page's back button doesn't step through traces. It only takes the message from the page embedding it. Name the viewer's origin as the target, as above, since the message holds tokens.
-
 ## Highlight steps
 
 Add a `highlight` query parameter for each step to point out, for example every step that changed or failed. Each one is marked on the step ruler with its label, and the viewer opens on the first.
@@ -199,8 +175,6 @@ Remote API traces work inside `<iframe sandbox="allow-scripts allow-forms">`, wh
 - The Trace API. Set [`corsOrigin: "*"`](../trace-api/README.md#configuration) and pass a `traceToken`, because a sandboxed frame can't send cookies this way. The viewer only forwards the token: [validate it in your Trace API](../trace-api/README.md#low-level-building-blocks-with-authentication), which doesn't check it for you.
 
 Local and remote trace ZIPs still need a service worker, so they can't be loaded there.
-
-A [load message](#show-another-trace-in-an-embedded-viewer) to a sandboxed viewer has to name `"*"` as its target, as no origin matches `null`.
 
 Messages from an [action](#add-an-action-to-an-embedded-player) arrive with the origin `"null"`, so the `event.origin` check in that section rejects them. Any sandboxed page has that origin too, so don't allow `"null"` instead. Check which frame sent the message:
 

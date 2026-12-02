@@ -9,7 +9,7 @@ import type { TraceInfo } from "../trace-info-loader";
 
 export const COMPARE_LABEL_QUERY_PARAM_NAME = "compareLabel";
 
-export const DEFAULT_COMPARISON_LABEL = "Baseline";
+const DEFAULT_COMPARISON_LABEL = "Baseline";
 const MAX_COMPARISON_LABEL_LENGTH = 80;
 
 /** The comparison trace, as the viewer is handed it while it loads. */

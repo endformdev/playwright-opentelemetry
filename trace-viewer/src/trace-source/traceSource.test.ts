@@ -118,7 +118,6 @@ describe("trace source input parsing", () => {
 				traceToken: "embedded",
 			},
 			comparison: null,
-			comparisonLabel: "Baseline",
 			highlights: [],
 		});
 		expect(history.replaceState).toHaveBeenCalledWith(
@@ -161,7 +160,7 @@ describe("trace source input parsing", () => {
 		expect(history.pushState).toHaveBeenCalledWith(
 			null,
 			"",
-			"https://viewer.example.com/?traceToken=top-level&traceSource=https%3A%2F%2Fexample.com%2Fapi",
+			"https://viewer.example.com/?traceSource=https%3A%2F%2Fexample.com%2Fapi&traceToken=top-level",
 		);
 	});
 });
@@ -181,7 +180,7 @@ describe("comparison trace source", () => {
 			url: "https://a.example.com/api",
 			traceToken: "token-a",
 		});
-		expect(request()?.comparison).toEqual({
+		expect(request()?.comparison?.source).toEqual({
 			kind: "remote-api",
 			url: "https://b.example.com/api",
 			traceToken: null,
@@ -195,7 +194,7 @@ describe("comparison trace source", () => {
 
 		const [request] = createTraceLoadRequestSignal();
 
-		expect(request()?.comparison).toEqual({
+		expect(request()?.comparison?.source).toEqual({
 			kind: "remote-api",
 			url: "https://b.example.com/api",
 			traceToken: "token-b",
@@ -214,7 +213,7 @@ describe("comparison trace source", () => {
 
 		const [request] = createTraceLoadRequestSignal();
 
-		expect(request()?.comparison).toEqual({
+		expect(request()?.comparison?.source).toEqual({
 			kind: "remote-zip",
 			url: "https://b.example.com/trace.zip",
 		});
@@ -249,12 +248,11 @@ describe("comparison trace source", () => {
 		setRequest(parseTraceSourceInput("https://c.example.com/api", null), "ui");
 
 		expect(request()?.comparison).toBeNull();
-		expect(request()?.comparisonLabel).toBe("Baseline");
 		expect(request()?.highlights).toEqual([]);
 		expect(history.pushState).toHaveBeenLastCalledWith(
 			null,
 			"",
-			"https://viewer.example.com/?traceSource=https%3A%2F%2Fc.example.com%2Fapi&view=player",
+			"https://viewer.example.com/?view=player&traceSource=https%3A%2F%2Fc.example.com%2Fapi",
 		);
 	});
 });
@@ -286,11 +284,13 @@ describe("trace load message", () => {
 				traceToken: "token-c",
 			},
 			comparison: {
-				kind: "remote-api",
-				url: "https://d.example.com/api",
-				traceToken: "token-d",
+				source: {
+					kind: "remote-api",
+					url: "https://d.example.com/api",
+					traceToken: "token-d",
+				},
+				label: "Last passing run",
 			},
-			comparisonLabel: "Last passing run",
 			highlights: [{ spanId: "0af7651916cd43dd", label: "Failed here" }],
 		});
 		expect(history.pushState).not.toHaveBeenCalled();

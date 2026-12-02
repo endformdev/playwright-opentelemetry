@@ -1,7 +1,6 @@
 import { type Accessor, createSignal } from "solid-js";
 import {
 	COMPARE_LABEL_QUERY_PARAM_NAME,
-	DEFAULT_COMPARISON_LABEL,
 	parseComparisonLabel,
 } from "../trace-viewer/viewerComparison";
 import {
@@ -20,19 +19,24 @@ export interface TraceLoadRequest {
 	source: TraceSource;
 	origin: TraceLoadOrigin;
 	/**
-	 * A second trace to show beside the first, named by `compareSource` and
-	 * `compareToken` in the URL; null without one
+	 * A second trace to show beside the first, named by `compareSource`,
+	 * `compareToken` and `compareLabel` in the URL; null without one
 	 */
-	comparison: TraceSource | null;
-	/** The caption over the comparison */
-	comparisonLabel: string;
+	comparison: TraceComparison | null;
 	/** The moments of this trace to point out, from `highlight` in the URL */
 	highlights: ViewerHighlight[];
 }
 
+export interface TraceComparison {
+	source: TraceSource;
+	/** The caption over the comparison */
+	label: string;
+}
+
 /**
  * `data.type` of the message an embedding page posts to the viewer to show
- * another trace, with `data.search` holding that trace's query parameters
+ * another trace, with `data.search` holding that trace's query parameters.
+ * See docs/load-message.md.
  */
 const TRACE_LOAD_MESSAGE_TYPE = "trace-viewer:load";
 
@@ -94,19 +98,14 @@ export function createTraceLoadRequestSignal(): [
 	// chosen for the last one.
 	const setRequest: TraceLoadRequestSetter = (source, origin = "ui") => {
 		const nextRequest = source
-			? {
-					source,
-					origin,
-					comparison: null,
-					comparisonLabel: DEFAULT_COMPARISON_LABEL,
-					highlights: [],
-				}
+			? { source, origin, comparison: null, highlights: [] }
 			: null;
 		setRequestInternal(nextRequest);
-		const params = currentParams();
-		params.delete(COMPARE_LABEL_QUERY_PARAM_NAME);
-		params.delete(VIEWER_HIGHLIGHT_QUERY_PARAM_NAME);
-		writeToQueryParam(nextRequest, "push", params);
+		writeToQueryParam(
+			nextRequest,
+			"push",
+			withTraceParams(currentParams(), new URLSearchParams()),
+		);
 	};
 
 	if (typeof window !== "undefined") {
@@ -156,15 +155,17 @@ function requestFromParams(
 	);
 	if (!source) return null;
 	// Each source has its own token: the two can be on different origins.
-	const comparison = parseTraceSourceInput(
+	const comparisonSource = parseTraceSourceInput(
 		params.get(COMPARE_SOURCE_QUERY_PARAM_NAME),
 		params.get(COMPARE_TOKEN_QUERY_PARAM_NAME),
 	);
 	return {
 		source,
 		origin,
-		comparison,
-		comparisonLabel: parseComparisonLabel(params),
+		comparison: comparisonSource && {
+			source: comparisonSource,
+			label: parseComparisonLabel(params),
+		},
 		highlights: parseViewerHighlights(params),
 	};
 }
@@ -188,7 +189,7 @@ function writeToQueryParam(
 	);
 	writeSourceParams(
 		params,
-		request?.comparison ?? null,
+		request?.comparison?.source ?? null,
 		COMPARE_SOURCE_QUERY_PARAM_NAME,
 		COMPARE_TOKEN_QUERY_PARAM_NAME,
 	);

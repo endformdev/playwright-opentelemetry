@@ -8,10 +8,7 @@ import { TraceAccessError, useTraceInfoLoader } from "./trace-info-loader";
 import { createTraceLoadRequestSignal, type TraceSource } from "./trace-source";
 import { TraceViewer, TraceViewerSkeleton } from "./trace-viewer";
 import { readViewerActionFromQueryParams } from "./trace-viewer/viewerAction";
-import {
-	DEFAULT_COMPARISON_LABEL,
-	type ViewerComparison,
-} from "./trace-viewer/viewerComparison";
+import type { ViewerComparison } from "./trace-viewer/viewerComparison";
 import { readViewerPanelsFromQueryParams } from "./trace-viewer/viewerPanels";
 
 export default function App() {
@@ -26,22 +23,24 @@ export default function App() {
 	// The comparison loads once the trace has, so that the trace shows first and
 	// loading it can't unload the comparison. Its failures are its own: the
 	// trace shows as usual, with a notice where the comparison would be.
-	const comparisonLabel = () =>
-		loadRequest()?.comparisonLabel ?? DEFAULT_COMPARISON_LABEL;
 	const comparisonSource = () => {
 		const comparison = loadRequest()?.comparison;
-		return comparison && traceInfoData.state === "ready" ? comparison : null;
+		return comparison && traceInfoData.state === "ready"
+			? comparison.source
+			: null;
 	};
 	const comparisonLoader = useTraceInfoLoader(comparisonSource, "comparison");
 	const comparison = (): ViewerComparison | null => {
-		if (!comparisonSource()) return null;
+		const requested = loadRequest()?.comparison;
+		if (!requested || !comparisonSource()) return null;
+		const { label } = requested;
 		if (comparisonLoader.traceInfoData.error) {
-			return { status: "failed", label: comparisonLabel() };
+			return { status: "failed", label };
 		}
 		const info = comparisonLoader.traceInfo();
 		return info
-			? { status: "ready", label: comparisonLabel(), traceInfo: info }
-			: { status: "loading", label: comparisonLabel() };
+			? { status: "ready", label, traceInfo: info }
+			: { status: "loading", label };
 	};
 	// A trace the URL or the embedding page names loads in the viewer's own
 	// layout. One chosen in the load form loads in the form.
@@ -116,9 +115,7 @@ export default function App() {
 								panels={viewerPanels}
 								hasAction={viewerAction !== null}
 								message={`Loading trace. ${loadingMessage(source())}`}
-								comparisonLabel={
-									loadRequest()?.comparison ? comparisonLabel() : null
-								}
+								comparisonLabel={loadRequest()?.comparison?.label ?? null}
 							/>
 						)}
 					</Match>
