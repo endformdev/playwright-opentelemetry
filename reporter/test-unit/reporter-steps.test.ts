@@ -8,16 +8,13 @@ import {
 import {
 	ATTR_TEST_PHASE,
 	ATTR_TEST_STEP_CATEGORY,
-	ATTR_TEST_STEP_INDEX,
 	ATTR_TEST_STEP_NAME,
-	ATTR_TEST_STEP_PARAMS,
 	ATTR_TEST_STEP_SUBTITLE,
 	ATTR_TEST_STEP_TITLE,
 	TEST_SPAN_NAME,
 	TEST_STEP_SPAN_NAME,
 } from "../src/reporter/reporter-attributes";
-import type { Span } from "../src/shared/otel";
-import { runReporterTest, type StepDefinition } from "./reporter-harness";
+import { runReporterTest } from "./reporter-harness";
 
 // Mock the sender module
 vi.mock("../src/reporter/sender", () => ({
@@ -750,6 +747,8 @@ describe("PlaywrightOpentelemetryReporter - Test Steps", () => {
 	});
 
 	it("records the step subtitle and params next to the title", async () => {
+		// Params as Playwright sends them: a regular expression is `{}`, and
+		// an option the test didn't pass is left out.
 		await runReporterTest({
 			test: {
 				title: "structured steps",
@@ -766,8 +765,10 @@ describe("PlaywrightOpentelemetryReporter - Test Steps", () => {
 							clickCount: 2,
 							force: true,
 							modifiers: ["Shift"],
-							position: { x: 1, y: 2 },
+							position: { y: 2, x: 1 },
 							expected: {},
+							trial: null,
+							options: [{ valueOrLabel: "DK", index: 1 }],
 							timeout: undefined,
 						},
 					},
@@ -789,10 +790,14 @@ describe("PlaywrightOpentelemetryReporter - Test Steps", () => {
 				"test.step.param.clickCount": 2,
 				"test.step.param.force": true,
 				"test.step.param.modifiers": ["Shift"],
+				// With the keys of each object in order, so the same value is
+				// always the same text.
 				"test.step.param.position": '{"x":1,"y":2}',
+				"test.step.param.expected": "{}",
+				"test.step.param.trial": "null",
+				"test.step.param.options": '[{"index":1,"valueOrLabel":"DK"}]',
 			}),
 		);
-		expect(click.attributes).not.toHaveProperty("test.step.param.expected");
 		expect(click.attributes).not.toHaveProperty("test.step.param.timeout");
 
 		const userStep = spans.find(
@@ -800,87 +805,6 @@ describe("PlaywrightOpentelemetryReporter - Test Steps", () => {
 				span.attributes[ATTR_TEST_STEP_TITLE] === "Add to cart",
 		);
 		expect(userStep.attributes).not.toHaveProperty(ATTR_TEST_STEP_SUBTITLE);
-	});
-
-	it("keeps a step's params whole, with what the attributes per param leave out", async () => {
-		// As Playwright reports them: a regular expression is `{}`.
-		const params = {
-			locator: "getByRole('combobox')",
-			options: [{ valueOrLabel: "DK" }],
-			position: { y: 2, x: 1 },
-			expected: {},
-			value: null,
-		};
-		const spans = await reportSteps([
-			{ title: "Select option", category: "pw:api", params },
-			{ title: "Wait for event", category: "pw:api", params: null },
-			{ title: "Step", category: "test.step", params: {} },
-			{ title: "Click getByRole('button')", category: "pw:api" },
-		]);
-
-		const reported = spans.map(
-			(span) => span.attributes[ATTR_TEST_STEP_PARAMS],
-		);
-		expect(JSON.parse(reported[0] as string)).toEqual(params);
-		// In the order Playwright reported them.
-		expect(
-			Object.keys(JSON.parse(reported[0] as string).position as object),
-		).toEqual(["y", "x"]);
-		expect(reported.slice(1)).toEqual(["null", "{}", undefined]);
-
-		expect(spans[0].attributes).toEqual(
-			expect.objectContaining({
-				"test.step.param.locator": "getByRole('combobox')",
-				"test.step.param.position": '{"y":2,"x":1}',
-			}),
-		);
-	});
-
-	it("numbers each step in the order Playwright reported them", async () => {
-		const startTime = new Date("2025-11-06T10:00:00.100Z");
-		const spans = await reportSteps([
-			{
-				title: "Before Hooks",
-				category: "hook",
-				startTime,
-				steps: [
-					{
-						title: 'Fixture "playwrightOpentelemetry"',
-						category: "fixture",
-						startTime,
-						location: {
-							file: "/project/node_modules/playwright-opentelemetry/dist/fixture.mjs",
-							line: 1,
-						},
-						steps: [{ title: "Create context", category: "pw:api", startTime }],
-					},
-				],
-			},
-			{
-				title: "Checkout",
-				startTime,
-				steps: [
-					{ title: 'Expect "toBe"', category: "expect", startTime },
-					{ title: 'Expect "toBe"', category: "expect", startTime },
-				],
-			},
-			{ title: 'Expect "toBe"', category: "expect", startTime },
-		]);
-
-		expect(
-			spans.map((span) => [
-				span.attributes[ATTR_TEST_STEP_NAME],
-				span.attributes[ATTR_TEST_STEP_INDEX],
-			]),
-		).toEqual([
-			["Before Hooks", 0],
-			// The fixture's own step, 1, is left out.
-			["Before Hooks > Create context", 2],
-			["Checkout", 3],
-			['Checkout > Expect "toBe"', 4],
-			['Checkout > Expect "toBe"', 5],
-			['Expect "toBe"', 6],
-		]);
 	});
 
 	it("skips API request steps made by the playwright-opentelemetry fixture", async () => {
@@ -1196,10 +1120,3 @@ describe("PlaywrightOpentelemetryReporter - Test Steps", () => {
 		);
 	});
 });
-
-/** The step spans the reporter sends for a test with these steps. */
-async function reportSteps(steps: StepDefinition[]): Promise<Span[]> {
-	await runReporterTest({ test: { title: "steps" }, result: { steps } });
-	const [spans] = vi.mocked(sendSpans).mock.calls[0];
-	return spans.filter((span) => span.name === TEST_STEP_SPAN_NAME);
-}

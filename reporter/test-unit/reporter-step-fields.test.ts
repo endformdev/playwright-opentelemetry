@@ -6,7 +6,7 @@ import {
 } from "../src/reporter/otel-attributes";
 import {
 	ATTR_TEST_STEP_CATEGORY,
-	ATTR_TEST_STEP_PARAMS,
+	ATTR_TEST_STEP_PARAM_PREFIX,
 	ATTR_TEST_STEP_SUBTITLE,
 	ATTR_TEST_STEP_TITLE,
 	TEST_STEP_SPAN_NAME,
@@ -235,7 +235,14 @@ describe("PlaywrightOpentelemetryReporter - step fields", () => {
 				.mock.calls[0][0].find((span) => span.name === TEST_STEP_SPAN_NAME);
 
 			expect(readStep(span!)).toStrictEqual({
-				...step,
+				category: step.category,
+				title: step.title,
+				extra: {
+					...step.extra,
+					...(step.extra.params && {
+						params: paramTexts(step.extra.params),
+					}),
+				},
 				startTimeMs: START_TIME.getTime(),
 				location: { ...LOCATION, file: "checkout.spec.ts" },
 			});
@@ -243,15 +250,26 @@ describe("PlaywrightOpentelemetryReporter - step fields", () => {
 	);
 });
 
-/** A step read back from its span, as a model build reads it. */
+/**
+ * A step read back from its span, as a model build reads it: each param as
+ * text, a string as it is and any other value as JSON.
+ */
 function readStep(span: Span) {
 	const attributes = span.attributes;
-	const extra: StepBegin["extra"] = {};
+	const extra: { subtitle?: string; params?: Record<string, string> } = {};
 	if (attributes[ATTR_TEST_STEP_SUBTITLE] !== undefined) {
 		extra.subtitle = attributes[ATTR_TEST_STEP_SUBTITLE] as string;
 	}
-	if (attributes[ATTR_TEST_STEP_PARAMS] !== undefined) {
-		extra.params = JSON.parse(attributes[ATTR_TEST_STEP_PARAMS] as string);
+	const params = Object.entries(attributes).filter(([key]) =>
+		key.startsWith(ATTR_TEST_STEP_PARAM_PREFIX),
+	);
+	if (params.length > 0) {
+		extra.params = Object.fromEntries(
+			params.map(([key, value]) => [
+				key.slice(ATTR_TEST_STEP_PARAM_PREFIX.length),
+				typeof value === "string" ? value : JSON.stringify(value),
+			]),
+		);
 	}
 	return {
 		category: attributes[ATTR_TEST_STEP_CATEGORY],
@@ -264,6 +282,33 @@ function readStep(span: Span) {
 			column: attributes[ATTR_CODE_COLUMN_NUMBER],
 		},
 	};
+}
+
+/**
+ * The params as Endform's runner reads them from the step event: a string as
+ * it is, and any other value as JSON with the keys of each object in order.
+ */
+function paramTexts(params: Record<string, unknown>): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(params).map(([key, value]) => [
+			key,
+			typeof value === "string" ? value : JSON.stringify(sortedKeys(value)),
+		]),
+	);
+}
+
+function sortedKeys(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return value.map(sortedKeys);
+	}
+	if (typeof value === "object" && value !== null) {
+		return Object.fromEntries(
+			Object.entries(value)
+				.sort(([a], [b]) => (a < b ? -1 : 1))
+				.map(([key, item]) => [key, sortedKeys(item)]),
+		);
+	}
+	return value;
 }
 
 function pwApi(title: string, extra: StepBegin["extra"] = {}): StepBegin {

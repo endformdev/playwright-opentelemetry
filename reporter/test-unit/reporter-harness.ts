@@ -110,7 +110,7 @@ export interface BrowserPageAction {
 export interface StepDefinition {
 	title: string;
 	subtitle?: string;
-	params?: Record<string, unknown> | null;
+	params?: Record<string, unknown>;
 	category?: string;
 	startTime?: Date;
 	duration?: number;

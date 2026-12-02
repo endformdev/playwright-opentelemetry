@@ -12,6 +12,7 @@ import { BlobReader, TextWriter, ZipReader } from "@zip.js/zip.js";
 
 const SPEC_FILE = "step-fields.spec.ts";
 const TRACE_FILE = "traces/playwright-opentelemetry.json";
+const PARAM_PREFIX = "test.step.param.";
 
 /**
  * A step as Endform's runner reads it from Playwright's `stepBegin` event:
@@ -40,7 +41,8 @@ interface StepFields {
 	title: string;
 	category: string;
 	subtitle?: string;
-	params?: string;
+	/** Each param as text: a string as it is, any other value as JSON. */
+	params?: Record<string, string>;
 	startTimeMs: number;
 	location?: { file: string; line: number; column: number };
 }
@@ -172,10 +174,7 @@ export default class StepFieldsReporter implements Reporter {
 					category: step.category,
 					// An empty subtitle reads as none.
 					subtitle: step.extra.subtitle || undefined,
-					params:
-						step.extra.params === undefined
-							? undefined
-							: JSON.stringify(step.extra.params),
+					params: paramTexts(step.extra.params),
 					startTimeMs: step.startTimeMs,
 					location: step.location && {
 						...step.location,
@@ -207,7 +206,9 @@ interface OtlpSpan {
 type OtlpValue = {
 	stringValue?: string;
 	intValue?: number | string;
+	doubleValue?: number;
 	boolValue?: boolean;
+	arrayValue?: { values: Array<{ stringValue: string }> };
 };
 
 async function readTrace(test: TestCase): Promise<OtlpExport | undefined> {
@@ -236,7 +237,7 @@ async function readTrace(test: TestCase): Promise<OtlpExport | undefined> {
 
 /**
  * The step spans as a reader of the trace keeps them: the roots that aren't
- * hooks, with the steps inside each in the order of their `test.step.index`.
+ * hooks, with the steps inside each in the order the trace holds them.
  */
 function spanTree(trace: OtlpExport): StepNode[] {
 	const spans = trace.resourceSpans.flatMap((resource) =>
@@ -245,30 +246,33 @@ function spanTree(trace: OtlpExport): StepNode[] {
 	const testSpan = spans.find((span) => span.name === "playwright.test");
 	const steps = spans
 		.filter((span) => span.name === "playwright.test.step")
-		.map((span) => ({ span, attributes: attributesOf(span) }))
-		.sort(
-			(a, b) =>
-				Number(a.attributes["test.step.index"]) -
-				Number(b.attributes["test.step.index"]),
-		);
+		.map((span) => ({ span, attributes: attributesOf(span) }));
 
 	const nodes = new Map<string, StepNode>();
 	for (const { span, attributes } of steps) {
 		const nanoseconds = BigInt(span.startTimeUnixNano);
-		const location =
-			locationOf(attributes, "test.step.location.") ??
-			locationOf(attributes, "code.");
+		const params = Object.entries(attributes).filter(([key]) =>
+			key.startsWith(PARAM_PREFIX),
+		);
 		nodes.set(span.spanId, {
 			fields: {
 				title: String(attributes["test.step.title"]),
 				category: String(attributes["test.step.category"]),
 				subtitle: attributes["test.step.subtitle"] as string | undefined,
-				params: attributes["test.step.params"] as string | undefined,
+				params:
+					params.length === 0
+						? undefined
+						: Object.fromEntries(
+								params.map(([key, value]) => [
+									key.slice(PARAM_PREFIX.length),
+									typeof value === "string" ? value : JSON.stringify(value),
+								]),
+							),
 				startTimeMs:
 					nanoseconds % 1_000_000n === 0n
 						? Number(nanoseconds / 1_000_000n)
 						: Number.NaN,
-				location,
+				location: locationOf(attributes),
 			},
 			steps: [],
 		});
@@ -292,24 +296,59 @@ function attributesOf(span: OtlpSpan): Record<string, unknown> {
 			key,
 			value.stringValue ??
 				(value.intValue === undefined ? undefined : Number(value.intValue)) ??
-				value.boolValue,
+				value.doubleValue ??
+				value.boolValue ??
+				value.arrayValue?.values.map((item) => item.stringValue),
 		]),
 	);
 }
 
 function locationOf(
 	attributes: Record<string, unknown>,
-	prefix: string,
 ): StepFields["location"] {
-	const file = attributes[`${prefix}file.path`];
+	const file = attributes["code.file.path"];
 	if (typeof file !== "string") {
 		return undefined;
 	}
 	return {
 		file,
-		line: Number(attributes[`${prefix}line.number`]),
-		column: Number(attributes[`${prefix}column.number`]),
+		line: Number(attributes["code.line.number"]),
+		column: Number(attributes["code.column.number"]),
 	};
+}
+
+/**
+ * The params as Endform's runner reads them from the step event: a string as
+ * it is, any other value as JSON with the keys of each object in order.
+ */
+function paramTexts(params: unknown): StepFields["params"] {
+	if (typeof params !== "object" || params === null) {
+		return undefined;
+	}
+	const entries = Object.entries(params);
+	if (entries.length === 0) {
+		return undefined;
+	}
+	return Object.fromEntries(
+		entries.map(([key, value]) => [
+			key,
+			typeof value === "string" ? value : JSON.stringify(sortedKeys(value)),
+		]),
+	);
+}
+
+function sortedKeys(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return value.map(sortedKeys);
+	}
+	if (typeof value === "object" && value !== null) {
+		return Object.fromEntries(
+			Object.entries(value)
+				.sort(([a], [b]) => (a < b ? -1 : 1))
+				.map(([key, item]) => [key, sortedKeys(item)]),
+		);
+	}
+	return value;
 }
 
 function descendants(steps: StepNode[]): StepNode[] {

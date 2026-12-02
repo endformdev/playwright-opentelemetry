@@ -67,13 +67,8 @@ import {
 import {
 	ATTR_TEST_PHASE,
 	ATTR_TEST_STEP_CATEGORY,
-	ATTR_TEST_STEP_INDEX,
-	ATTR_TEST_STEP_LOCATION_COLUMN_NUMBER,
-	ATTR_TEST_STEP_LOCATION_FILE_PATH,
-	ATTR_TEST_STEP_LOCATION_LINE_NUMBER,
 	ATTR_TEST_STEP_NAME,
 	ATTR_TEST_STEP_PARAM_PREFIX,
-	ATTR_TEST_STEP_PARAMS,
 	ATTR_TEST_STEP_SUBTITLE,
 	ATTR_TEST_STEP_TITLE,
 	TEST_SPAN_NAME,
@@ -250,7 +245,6 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			parseApiRequests(fixtureData.apiRequests, testId),
 			this.rootDir,
 		);
-		const stepOrder = { next: 0 };
 		for (const step of result.steps ?? []) {
 			this.processTestStep(
 				step,
@@ -259,7 +253,6 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				[],
 				stepSpans,
 				apiRequests,
-				stepOrder,
 			);
 		}
 		// Calls no step reported still happened: keep them, under the test.
@@ -509,13 +502,8 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		parentTitlePath: string[],
 		stepSpans: Span[],
 		apiRequests: ApiRequestMatcher,
-		stepOrder: { next: number },
 		inheritedPhase?: "before" | "after",
 	) {
-		// Counts the steps left out below too, so the index is the step's
-		// place in what Playwright reported.
-		const index = stepOrder.next++;
-
 		// Playwright groups hook and fixture work into these lifecycle steps.
 		// Use the category as well as the title to avoid classifying user steps.
 		let phase = inheritedPhase;
@@ -540,7 +528,6 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 					parentTitlePath,
 					stepSpans,
 					apiRequests,
-					stepOrder,
 					phase,
 				);
 			}
@@ -560,13 +547,6 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		// arguments as params. Before that the locator is part of the title.
 		attributes[ATTR_TEST_STEP_TITLE] = step.title;
 		if (step.subtitle) attributes[ATTR_TEST_STEP_SUBTITLE] = step.subtitle;
-		attributes[ATTR_TEST_STEP_INDEX] = index;
-		// Whole, so a reader gets back exactly what Playwright reported. The
-		// worker already sent them as JSON, so nothing is lost here. The
-		// attributes per param below are for reading one at a time.
-		if (step.params !== undefined) {
-			attributes[ATTR_TEST_STEP_PARAMS] = JSON.stringify(step.params);
-		}
 		for (const [key, value] of Object.entries(step.params ?? {})) {
 			const attributeValue = toStepParamAttribute(value);
 			if (attributeValue !== undefined) {
@@ -595,14 +575,6 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				attributes[ATTR_CODE_FILE_PATH] = apiRequest.location.file;
 				attributes[ATTR_CODE_LINE_NUMBER] = apiRequest.location.line;
 				attributes[ATTR_CODE_COLUMN_NUMBER] = apiRequest.location.column;
-			}
-			// Keep Playwright's own location too: it is what a reader of
-			// Playwright's step events sees.
-			if (step.location) {
-				const { file, line, column } = step.location;
-				attributes[ATTR_TEST_STEP_LOCATION_FILE_PATH] = this.relativeFile(file);
-				attributes[ATTR_TEST_STEP_LOCATION_LINE_NUMBER] = line;
-				attributes[ATTR_TEST_STEP_LOCATION_COLUMN_NUMBER] = column;
 			}
 		} else if (step.location) {
 			const { file, line, column } = step.location;
@@ -647,7 +619,6 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				currentTitlePath,
 				stepSpans,
 				apiRequests,
-				stepOrder,
 				phase,
 			);
 		}
@@ -656,7 +627,8 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 	/**
 	 * A file as `code.file.path` holds it: relative to the config's
 	 * `rootDir` when it is absolute, with `/` between its parts. Kept as it is
-	 * when it isn't absolute, such as the fixture's `node:` wrapper.
+	 * when it isn't absolute, such as the `project#chromium` Playwright
+	 * reports for a fixture defined in the config.
 	 */
 	private relativeFile(file: string): string {
 		const relative =
@@ -1097,13 +1069,16 @@ function parseApiRequests(
 }
 
 /**
- * Span attributes hold primitives and string arrays, so other param values
- * (options objects, mixed arrays) are stored as JSON.
+ * A param as a span attribute, which holds primitives and string arrays.
+ * Any other value, `null` included, is written as JSON with the keys of each
+ * object in order, so the same value is always the same text, as Endform
+ * reads it. Playwright has already sent the params as JSON: a regular
+ * expression arrives as `{}`, and `undefined` not at all.
  */
 function toStepParamAttribute(
 	value: unknown,
 ): string | number | boolean | string[] | undefined {
-	if (value === undefined || value === null) return undefined;
+	if (value === undefined) return undefined;
 	if (
 		typeof value === "string" ||
 		typeof value === "number" ||
@@ -1114,9 +1089,22 @@ function toStepParamAttribute(
 	if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
 		return value;
 	}
-	const json = JSON.stringify(value);
-	// Values JSON can't describe, like a RegExp, come through as `{}`.
-	return json === undefined || json === "{}" ? undefined : json;
+	return JSON.stringify(withSortedKeys(value));
+}
+
+function withSortedKeys(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return value.map(withSortedKeys);
+	}
+	if (isRecord(value)) {
+		return Object.fromEntries(
+			Object.keys(value)
+				// By their UTF-8 bytes, as Rust orders strings.
+				.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+				.map((key) => [key, withSortedKeys(value[key])]),
+		);
+	}
+	return value;
 }
 
 function isInternalFixtureFile(filePath: string): boolean {
