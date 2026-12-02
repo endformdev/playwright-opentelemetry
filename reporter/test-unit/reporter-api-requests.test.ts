@@ -7,6 +7,9 @@ import {
 	ATTR_CODE_LINE_NUMBER,
 } from "../src/reporter/otel-attributes";
 import {
+	ATTR_TEST_STEP_LOCATION_COLUMN_NUMBER,
+	ATTR_TEST_STEP_LOCATION_FILE_PATH,
+	ATTR_TEST_STEP_LOCATION_LINE_NUMBER,
 	ATTR_TEST_STEP_TITLE,
 	TEST_STEP_SPAN_NAME,
 } from "../src/reporter/reporter-attributes";
@@ -422,6 +425,16 @@ describe("PlaywrightOpentelemetryReporter - API requests", () => {
 			[SPEC_FILE, 17, 200],
 			[SPEC_FILE, 18, 201],
 		]);
+		// Where Playwright located them, as its step events say.
+		for (const span of stepSpans(spans)) {
+			expect(span.attributes).toEqual(
+				expect.objectContaining({
+					[ATTR_TEST_STEP_LOCATION_FILE_PATH]: API_REQUEST_WRAPPER_FILE,
+					[ATTR_TEST_STEP_LOCATION_LINE_NUMBER]: 5,
+					[ATTR_TEST_STEP_LOCATION_COLUMN_NUMBER]: 20,
+				}),
+			);
+		}
 		expect(warn).toHaveBeenCalledWith(
 			expect.stringContaining("request wrapper as the location"),
 		);

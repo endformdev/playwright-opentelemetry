@@ -1,0 +1,2037 @@
+{
+	"playwrightVersion": "1.62.1",
+	"rootDir": "/workspace/test-e2e",
+	"test": "form inputs",
+	"steps": [
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-1",
+			"title": "Before Hooks",
+			"category": "hook",
+			"startTimeMs": 1796200892493,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-2",
+			"parentStepId": "step-1",
+			"title": "beforeEach hook",
+			"category": "hook",
+			"startTimeMs": 1796200892493,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 61,
+				"column": 6
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-3",
+			"parentStepId": "step-2",
+			"title": "Fixture \"testTraceInfo\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892494,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-4",
+			"parentStepId": "step-2",
+			"title": "Fixture \"testTraceContext\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892494,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-5",
+			"parentStepId": "step-2",
+			"title": "Fixture \"browserPageTracker\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892495,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-6",
+			"parentStepId": "step-2",
+			"title": "Fixture \"screencastCapture\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892495,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-7",
+			"parentStepId": "step-2",
+			"title": "Fixture \"context\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892495,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-8",
+			"parentStepId": "step-7",
+			"title": "Create context",
+			"category": "pw:api",
+			"startTimeMs": 1796200892495,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-9",
+			"parentStepId": "step-2",
+			"title": "Fixture \"context\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892497,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-10",
+			"parentStepId": "step-2",
+			"title": "Fixture \"page\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892497,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-11",
+			"parentStepId": "step-10",
+			"title": "Create page",
+			"category": "pw:api",
+			"startTimeMs": 1796200892497,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-12",
+			"parentStepId": "step-2",
+			"title": "Fixture \"page\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892525,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-13",
+			"parentStepId": "step-2",
+			"title": "Navigate to \"/form\"",
+			"category": "pw:api",
+			"startTimeMs": 1796200892526,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 62,
+				"column": 13
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-14",
+			"title": "Fill \"ana-8f3a@test.dev\" getByLabel('Email')",
+			"category": "pw:api",
+			"startTimeMs": 1796200892539,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 75,
+				"column": 33
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-15",
+			"title": "Press \"Tab\" getByLabel('Email')",
+			"category": "pw:api",
+			"startTimeMs": 1796200892555,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 76,
+				"column": 33
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-16",
+			"title": "Press \"Escape\"",
+			"category": "pw:api",
+			"startTimeMs": 1796200892559,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 77,
+				"column": 22
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-17",
+			"title": "Select option getByLabel('Market')",
+			"category": "pw:api",
+			"startTimeMs": 1796200892560,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 78,
+				"column": 34
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-18",
+			"title": "Select option getByLabel('Market')",
+			"category": "pw:api",
+			"startTimeMs": 1796200892563,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 79,
+				"column": 34
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-19",
+			"title": "Check getByLabel('Accept terms')",
+			"category": "pw:api",
+			"startTimeMs": 1796200892565,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 80,
+				"column": 40
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-20",
+			"title": "Click locator('#out')",
+			"category": "pw:api",
+			"startTimeMs": 1796200892593,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 81,
+				"column": 29
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-21",
+			"title": "Click getByText('Beta', { exact: true })",
+			"category": "pw:api",
+			"startTimeMs": 1796200892619,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 82,
+				"column": 48
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-22",
+			"title": "Click getByRole('listitem').filter({ hasText: /Gam/ })",
+			"category": "pw:api",
+			"startTimeMs": 1796200892646,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 83,
+				"column": 62
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-23",
+			"title": "Hover getByRole('listitem').nth(1)",
+			"category": "pw:api",
+			"startTimeMs": 1796200892672,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 84,
+				"column": 42
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-24",
+			"title": "Double click getByRole('button', { name: 'Next', exact: true })",
+			"category": "pw:api",
+			"startTimeMs": 1796200892711,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 85,
+				"column": 64
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-25",
+			"title": "Click",
+			"category": "pw:api",
+			"startTimeMs": 1796200892739,
+			"location": {
+				"file": "/workspace/test-e2e/step-fields.spec.ts",
+				"line": 86,
+				"column": 19
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-26",
+			"title": "After Hooks",
+			"category": "hook",
+			"startTimeMs": 1796200892739,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-27",
+			"parentStepId": "step-26",
+			"title": "Fixture \"page\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892739,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-28",
+			"parentStepId": "step-26",
+			"title": "Fixture \"page\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892739,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-29",
+			"parentStepId": "step-26",
+			"title": "Fixture \"context\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892739,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-30",
+			"parentStepId": "step-26",
+			"title": "Fixture \"context\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892740,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-31",
+			"parentStepId": "step-30",
+			"title": "Close context",
+			"category": "pw:api",
+			"startTimeMs": 1796200892745,
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-32",
+			"parentStepId": "step-26",
+			"title": "Fixture \"screencastCapture\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892746,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-33",
+			"parentStepId": "step-26",
+			"title": "Fixture \"browserPageTracker\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892750,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-34",
+			"parentStepId": "step-26",
+			"title": "Fixture \"testTraceContext\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892750,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-35",
+			"parentStepId": "step-26",
+			"title": "Fixture \"playwrightOpentelemetry\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892751,
+			"location": {
+				"file": "project#chromium",
+				"line": 1,
+				"column": 1
+			},
+			"extra": {}
+		},
+		{
+			"test": {
+				"describes": [],
+				"caseName": "form inputs",
+				"retry": 0
+			},
+			"testId": "4c08fcf8f59192ec0dfa-c23147e68daf83778385",
+			"id": "step-36",
+			"parentStepId": "step-26",
+			"title": "Fixture \"testTraceInfo\"",
+			"category": "fixture",
+			"startTimeMs": 1796200892751,
+			"location": {
+				"file": "/workspace/dist/fixture.mjs",
+				"line": 1509,
+				"column": 18
+			},
+			"extra": {}
+		}
+	],
+	"trace": {
+		"resourceSpans": [
+			{
+				"resource": {
+					"attributes": [
+						{
+							"key": "service.name",
+							"value": {
+								"stringValue": "playwright-tests"
+							}
+						},
+						{
+							"key": "service.namespace",
+							"value": {
+								"stringValue": "playwright"
+							}
+						},
+						{
+							"key": "service.version",
+							"value": {
+								"stringValue": "1.62.1"
+							}
+						}
+					]
+				},
+				"scopeSpans": [
+					{
+						"scope": {
+							"name": "playwright-opentelemetry",
+							"version": "0.20.0"
+						},
+						"spans": [
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "9050f74621f7de02",
+								"name": "playwright.test",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892492000000",
+								"endTimeUnixNano": "1796200892752000000",
+								"attributes": [
+									{
+										"key": "test.case.name",
+										"value": {
+											"stringValue": "form inputs"
+										}
+									},
+									{
+										"key": "test.case.title",
+										"value": {
+											"stringValue": "form inputs"
+										}
+									},
+									{
+										"key": "test.case.result.status",
+										"value": {
+											"stringValue": "pass"
+										}
+									},
+									{
+										"key": "playwright.test.status",
+										"value": {
+											"stringValue": "passed"
+										}
+									},
+									{
+										"key": "playwright.test.describes",
+										"value": {
+											"arrayValue": {
+												"values": []
+											}
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 74
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 1
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "94712c99503a621c",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892493000000",
+								"endTimeUnixNano": "1796200892538000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Before Hooks"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Before Hooks"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 0
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "hook"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "before"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "cddde89674a3115b",
+								"parentSpanId": "94712c99503a621c",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892493000000",
+								"endTimeUnixNano": "1796200892538000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Before Hooks > beforeEach hook"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "beforeEach hook"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 1
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "hook"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "before"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 61
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 6
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "e7444d3d7501a0b0",
+								"parentSpanId": "cddde89674a3115b",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892495000000",
+								"endTimeUnixNano": "1796200892497000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Before Hooks > beforeEach hook > Fixture \"context\""
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Fixture \"context\""
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 6
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "fixture"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "before"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "66016d825f109d62",
+								"parentSpanId": "e7444d3d7501a0b0",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892495000000",
+								"endTimeUnixNano": "1796200892496000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Before Hooks > beforeEach hook > Fixture \"context\" > Create context"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Create context"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 7
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "before"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "6492adb199c57fa7",
+								"parentSpanId": "cddde89674a3115b",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892497000000",
+								"endTimeUnixNano": "1796200892525000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Before Hooks > beforeEach hook > Fixture \"page\""
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Fixture \"page\""
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 9
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "fixture"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "before"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "aa20c86636c81e66",
+								"parentSpanId": "6492adb199c57fa7",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892497000000",
+								"endTimeUnixNano": "1796200892525000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Before Hooks > beforeEach hook > Fixture \"page\" > Create page"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Create page"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 10
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "before"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "a821060b35a4c31a",
+								"parentSpanId": "cddde89674a3115b",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892526000000",
+								"endTimeUnixNano": "1796200892538000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Before Hooks > beforeEach hook > Navigate to \"/form\""
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Navigate to \"/form\""
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 12
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "before"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 62
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 13
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "cfd4c640a129463b",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892539000000",
+								"endTimeUnixNano": "1796200892555000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Fill \"ana-8f3a@test.dev\" getByLabel('Email')"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Fill \"ana-8f3a@test.dev\" getByLabel('Email')"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 13
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 75
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 33
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "51daa5eb5ca43f70",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892555000000",
+								"endTimeUnixNano": "1796200892559000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Press \"Tab\" getByLabel('Email')"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Press \"Tab\" getByLabel('Email')"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 14
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 76
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 33
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "00f8b82b0d43b6b6",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892559000000",
+								"endTimeUnixNano": "1796200892560000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Press \"Escape\""
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Press \"Escape\""
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 15
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 77
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 22
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "d6443f3d72c28e6e",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892560000000",
+								"endTimeUnixNano": "1796200892562000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Select option getByLabel('Market')"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Select option getByLabel('Market')"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 16
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 78
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 34
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "a9bbad96e347188b",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892563000000",
+								"endTimeUnixNano": "1796200892565000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Select option getByLabel('Market')"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Select option getByLabel('Market')"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 17
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 79
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 34
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "2f13392f6007b67f",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892565000000",
+								"endTimeUnixNano": "1796200892593000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Check getByLabel('Accept terms')"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Check getByLabel('Accept terms')"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 18
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 80
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 40
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "b42388a8e3006b7e",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892593000000",
+								"endTimeUnixNano": "1796200892619000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Click locator('#out')"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Click locator('#out')"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 19
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 81
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 29
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "75b423f92e587084",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892619000000",
+								"endTimeUnixNano": "1796200892646000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Click getByText('Beta', { exact: true })"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Click getByText('Beta', { exact: true })"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 20
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 82
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 48
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "6eef0c87b11b0e87",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892646000000",
+								"endTimeUnixNano": "1796200892672000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Click getByRole('listitem').filter({ hasText: /Gam/ })"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Click getByRole('listitem').filter({ hasText: /Gam/ })"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 21
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 83
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 62
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "92dfcc357bc3309e",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892672000000",
+								"endTimeUnixNano": "1796200892710000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Hover getByRole('listitem').nth(1)"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Hover getByRole('listitem').nth(1)"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 22
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 84
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 42
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "baa237361d350b4e",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892711000000",
+								"endTimeUnixNano": "1796200892738000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Double click getByRole('button', { name: 'Next', exact: true })"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Double click getByRole('button', { name: 'Next', exact: true })"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 23
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 85
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 64
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "5a5c777add19ab8d",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892739000000",
+								"endTimeUnixNano": "1796200892739000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "Click"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Click"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 24
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "step-fields.spec.ts"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 86
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 19
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "7e53be5cdd23d63e",
+								"parentSpanId": "9050f74621f7de02",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892739000000",
+								"endTimeUnixNano": "1796200892752000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "After Hooks"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "After Hooks"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 25
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "hook"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "after"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "3b5d6d9aaaa07684",
+								"parentSpanId": "7e53be5cdd23d63e",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892739000000",
+								"endTimeUnixNano": "1796200892739000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "After Hooks > Fixture \"page\""
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Fixture \"page\""
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 27
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "fixture"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "after"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "ff6ee7fb39b798c7",
+								"parentSpanId": "7e53be5cdd23d63e",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892740000000",
+								"endTimeUnixNano": "1796200892746000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "After Hooks > Fixture \"context\""
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Fixture \"context\""
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 29
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "fixture"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "after"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "d9f548f184c49aab",
+								"parentSpanId": "ff6ee7fb39b798c7",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892745000000",
+								"endTimeUnixNano": "1796200892746000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "After Hooks > Fixture \"context\" > Close context"
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Close context"
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 30
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "pw:api"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "after"
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							},
+							{
+								"traceId": "6b4026af21bddbab4006411d5e0aaffd",
+								"spanId": "47da25b68c7a5890",
+								"parentSpanId": "7e53be5cdd23d63e",
+								"name": "playwright.test.step",
+								"kind": 1,
+								"startTimeUnixNano": "1796200892751000000",
+								"endTimeUnixNano": "1796200892751000000",
+								"attributes": [
+									{
+										"key": "test.step.name",
+										"value": {
+											"stringValue": "After Hooks > Fixture \"playwrightOpentelemetry\""
+										}
+									},
+									{
+										"key": "test.step.title",
+										"value": {
+											"stringValue": "Fixture \"playwrightOpentelemetry\""
+										}
+									},
+									{
+										"key": "test.step.index",
+										"value": {
+											"intValue": 34
+										}
+									},
+									{
+										"key": "test.step.category",
+										"value": {
+											"stringValue": "fixture"
+										}
+									},
+									{
+										"key": "playwright.test.phase",
+										"value": {
+											"stringValue": "after"
+										}
+									},
+									{
+										"key": "code.file.path",
+										"value": {
+											"stringValue": "project#chromium"
+										}
+									},
+									{
+										"key": "code.line.number",
+										"value": {
+											"intValue": 1
+										}
+									},
+									{
+										"key": "code.column.number",
+										"value": {
+											"intValue": 1
+										}
+									}
+								],
+								"droppedAttributesCount": 0,
+								"events": [],
+								"droppedEventsCount": 0,
+								"links": [],
+								"droppedLinksCount": 0
+							}
+						]
+					}
+				]
+			}
+		]
+	}
+}
