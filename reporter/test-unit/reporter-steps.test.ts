@@ -747,6 +747,8 @@ describe("PlaywrightOpentelemetryReporter - Test Steps", () => {
 	});
 
 	it("records the step subtitle and params next to the title", async () => {
+		// Params as Playwright sends them: a regular expression is `{}`, and
+		// an option the test didn't pass is left out.
 		await runReporterTest({
 			test: {
 				title: "structured steps",
@@ -763,8 +765,10 @@ describe("PlaywrightOpentelemetryReporter - Test Steps", () => {
 							clickCount: 2,
 							force: true,
 							modifiers: ["Shift"],
-							position: { x: 1, y: 2 },
+							position: { y: 2, x: 1 },
 							expected: {},
+							trial: null,
+							options: [{ valueOrLabel: "DK", index: 1 }],
 							timeout: undefined,
 						},
 					},
@@ -786,10 +790,14 @@ describe("PlaywrightOpentelemetryReporter - Test Steps", () => {
 				"test.step.param.clickCount": 2,
 				"test.step.param.force": true,
 				"test.step.param.modifiers": ["Shift"],
+				// With the keys of each object in order, so the same value is
+				// always the same text.
 				"test.step.param.position": '{"x":1,"y":2}',
+				"test.step.param.expected": "{}",
+				"test.step.param.trial": "null",
+				"test.step.param.options": '[{"index":1,"valueOrLabel":"DK"}]',
 			}),
 		);
-		expect(click.attributes).not.toHaveProperty("test.step.param.expected");
 		expect(click.attributes).not.toHaveProperty("test.step.param.timeout");
 
 		const userStep = spans.find(

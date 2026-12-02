@@ -231,11 +231,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 
 		if (test.location) {
 			const { file, line, column } = test.location;
-			const relativePath = this.rootDir
-				? path.relative(this.rootDir, file)
-				: file;
-
-			attributes[ATTR_CODE_FILE_PATH] = relativePath;
+			attributes[ATTR_CODE_FILE_PATH] = this.relativeFile(file);
 			attributes[ATTR_CODE_LINE_NUMBER] = line;
 			attributes[ATTR_CODE_COLUMN_NUMBER] = column;
 		}
@@ -519,7 +515,10 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		}
 
 		// Our own fixture's steps aren't the user's: leave them out, keeping
-		// what ran inside them under the same parent.
+		// what ran inside them under the same parent. Its fixture steps are
+		// inside the `Before Hooks` and `After Hooks` steps, and the request
+		// steps are those of fixtures from before 0.19.0, which can only
+		// arrive through `merge-reports`: neither is in the test body.
 		if (isInternalFixtureStep(step) || isInternalApiRequestStep(step)) {
 			for (const childStep of step.steps ?? []) {
 				this.processTestStep(
@@ -579,13 +578,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			}
 		} else if (step.location) {
 			const { file, line, column } = step.location;
-
-			// Calculate relative path from rootDir
-			const relativePath = this.rootDir
-				? path.relative(this.rootDir, file)
-				: file;
-
-			attributes[ATTR_CODE_FILE_PATH] = relativePath;
+			attributes[ATTR_CODE_FILE_PATH] = this.relativeFile(file);
 			attributes[ATTR_CODE_LINE_NUMBER] = line;
 			attributes[ATTR_CODE_COLUMN_NUMBER] = column;
 		}
@@ -629,6 +622,20 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				phase,
 			);
 		}
+	}
+
+	/**
+	 * A file as `code.file.path` holds it: relative to the config's
+	 * `rootDir` when it is absolute, with `/` between its parts. Kept as it is
+	 * when it isn't absolute, such as the `project#chromium` Playwright
+	 * reports for a fixture defined in the config.
+	 */
+	private relativeFile(file: string): string {
+		const relative =
+			this.rootDir && path.isAbsolute(file)
+				? path.relative(this.rootDir, file)
+				: file;
+		return relative.replace(/\\/g, "/");
 	}
 
 	onStdOut(chunk: string | Buffer, _test: TestCase, _result: TestResult): void {
@@ -1062,13 +1069,16 @@ function parseApiRequests(
 }
 
 /**
- * Span attributes hold primitives and string arrays, so other param values
- * (options objects, mixed arrays) are stored as JSON.
+ * A param as a span attribute, which holds primitives and string arrays.
+ * Any other value, `null` included, is written as JSON with the keys of each
+ * object in order, so the same value is always the same text. Playwright
+ * has already sent the params as JSON: a regular
+ * expression arrives as `{}`, and `undefined` not at all.
  */
 function toStepParamAttribute(
 	value: unknown,
 ): string | number | boolean | string[] | undefined {
-	if (value === undefined || value === null) return undefined;
+	if (value === undefined) return undefined;
 	if (
 		typeof value === "string" ||
 		typeof value === "number" ||
@@ -1079,9 +1089,23 @@ function toStepParamAttribute(
 	if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
 		return value;
 	}
-	const json = JSON.stringify(value);
-	// Values JSON can't describe, like a RegExp, come through as `{}`.
-	return json === undefined || json === "{}" ? undefined : json;
+	return JSON.stringify(withSortedKeys(value));
+}
+
+function withSortedKeys(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return value.map(withSortedKeys);
+	}
+	if (isRecord(value)) {
+		return Object.fromEntries(
+			Object.keys(value)
+				// By their UTF-8 bytes, which doesn't depend on how a language
+				// stores strings.
+				.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+				.map((key) => [key, withSortedKeys(value[key])]),
+		);
+	}
+	return value;
 }
 
 function isInternalFixtureFile(filePath: string): boolean {
