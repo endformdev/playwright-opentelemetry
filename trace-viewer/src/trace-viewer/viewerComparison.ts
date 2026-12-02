@@ -27,8 +27,3 @@ export function parseComparisonLabel(params: URLSearchParams): string {
 			.slice(0, MAX_COMPARISON_LABEL_LENGTH) || DEFAULT_COMPARISON_LABEL
 	);
 }
-
-export function readComparisonLabelFromQueryParams(): string {
-	if (typeof window === "undefined") return DEFAULT_COMPARISON_LABEL;
-	return parseComparisonLabel(new URLSearchParams(window.location.search));
-}

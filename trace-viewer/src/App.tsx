@@ -8,18 +8,13 @@ import { TraceAccessError, useTraceInfoLoader } from "./trace-info-loader";
 import { createTraceLoadRequestSignal, type TraceSource } from "./trace-source";
 import { TraceViewer, TraceViewerSkeleton } from "./trace-viewer";
 import { readViewerActionFromQueryParams } from "./trace-viewer/viewerAction";
-import {
-	readComparisonLabelFromQueryParams,
-	type ViewerComparison,
-} from "./trace-viewer/viewerComparison";
-import { readViewerHighlightsFromQueryParams } from "./trace-viewer/viewerHighlight";
+import type { ViewerComparison } from "./trace-viewer/viewerComparison";
 import { readViewerPanelsFromQueryParams } from "./trace-viewer/viewerPanels";
 
 export default function App() {
 	const [loadRequest, setLoadRequest] = createTraceLoadRequestSignal();
 	const viewerPanels = readViewerPanelsFromQueryParams();
 	const viewerAction = readViewerActionFromQueryParams();
-	const viewerHighlights = readViewerHighlightsFromQueryParams();
 	const { traceInfoData, traceInfo } = useTraceInfoLoader(
 		() => loadRequest()?.source ?? null,
 	);
@@ -28,25 +23,30 @@ export default function App() {
 	// The comparison loads once the trace has, so that the trace shows first and
 	// loading it can't unload the comparison. Its failures are its own: the
 	// trace shows as usual, with a notice where the comparison would be.
-	const comparisonLabel = readComparisonLabelFromQueryParams();
 	const comparisonSource = () => {
 		const comparison = loadRequest()?.comparison;
-		return comparison && traceInfoData.state === "ready" ? comparison : null;
+		return comparison && traceInfoData.state === "ready"
+			? comparison.source
+			: null;
 	};
 	const comparisonLoader = useTraceInfoLoader(comparisonSource, "comparison");
 	const comparison = (): ViewerComparison | null => {
-		if (!comparisonSource()) return null;
+		const requested = loadRequest()?.comparison;
+		if (!requested || !comparisonSource()) return null;
+		const { label } = requested;
 		if (comparisonLoader.traceInfoData.error) {
-			return { status: "failed", label: comparisonLabel };
+			return { status: "failed", label };
 		}
 		const info = comparisonLoader.traceInfo();
 		return info
-			? { status: "ready", label: comparisonLabel, traceInfo: info }
-			: { status: "loading", label: comparisonLabel };
+			? { status: "ready", label, traceInfo: info }
+			: { status: "loading", label };
 	};
-	const urlLoadingSource = () => {
+	// A trace the URL or the embedding page names loads in the viewer's own
+	// layout. One chosen in the load form loads in the form.
+	const skeletonLoadingSource = () => {
 		const request = loadRequest();
-		if (request?.origin !== "url" || !traceInfoData.loading) {
+		if (!request || request.origin === "ui" || !traceInfoData.loading) {
 			return undefined;
 		}
 		return request.source;
@@ -104,20 +104,18 @@ export default function App() {
 								traceInfo={info()}
 								panels={viewerPanels}
 								action={viewerAction}
-								highlights={viewerHighlights}
+								highlights={loadRequest()?.highlights ?? []}
 								comparison={comparison()}
 							/>
 						)}
 					</Match>
-					<Match when={urlLoadingSource()}>
+					<Match when={skeletonLoadingSource()}>
 						{(source) => (
 							<TraceViewerSkeleton
 								panels={viewerPanels}
 								hasAction={viewerAction !== null}
 								message={`Loading trace. ${loadingMessage(source())}`}
-								comparisonLabel={
-									loadRequest()?.comparison ? comparisonLabel : null
-								}
+								comparisonLabel={loadRequest()?.comparison?.label ?? null}
 							/>
 						)}
 					</Match>
