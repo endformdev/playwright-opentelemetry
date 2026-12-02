@@ -9,7 +9,7 @@ import type { TraceInfo } from "../trace-info-loader";
 
 export const COMPARE_LABEL_QUERY_PARAM_NAME = "compareLabel";
 
-const DEFAULT_COMPARISON_LABEL = "Baseline";
+export const DEFAULT_COMPARISON_LABEL = "Baseline";
 const MAX_COMPARISON_LABEL_LENGTH = 80;
 
 /** The comparison trace, as the viewer is handed it while it loads. */
@@ -26,9 +26,4 @@ export function parseComparisonLabel(params: URLSearchParams): string {
 			?.trim()
 			.slice(0, MAX_COMPARISON_LABEL_LENGTH) || DEFAULT_COMPARISON_LABEL
 	);
-}
-
-export function readComparisonLabelFromQueryParams(): string {
-	if (typeof window === "undefined") return DEFAULT_COMPARISON_LABEL;
-	return parseComparisonLabel(new URLSearchParams(window.location.search));
 }

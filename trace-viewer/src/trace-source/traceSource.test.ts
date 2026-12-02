@@ -118,6 +118,8 @@ describe("trace source input parsing", () => {
 				traceToken: "embedded",
 			},
 			comparison: null,
+			comparisonLabel: "Baseline",
+			highlights: [],
 		});
 		expect(history.replaceState).toHaveBeenCalledWith(
 			null,
@@ -238,20 +240,112 @@ describe("comparison trace source", () => {
 		expect(request()?.comparison).toBeNull();
 	});
 
-	it("drops the comparison when another trace is loaded", () => {
+	it("drops the comparison and highlights when another trace is loaded", () => {
 		const { history } = stubWindow(
-			`https://viewer.example.com/?traceSource=${primary}&compareSource=${encodeURIComponent("https://b.example.com/api")}&compareToken=token-b&compareLabel=Main`,
+			`https://viewer.example.com/?traceSource=${primary}&compareSource=${encodeURIComponent("https://b.example.com/api")}&compareToken=token-b&compareLabel=Main&highlight=span%3Aabc&view=player`,
 		);
 
 		const [request, setRequest] = createTraceLoadRequestSignal();
 		setRequest(parseTraceSourceInput("https://c.example.com/api", null), "ui");
 
 		expect(request()?.comparison).toBeNull();
+		expect(request()?.comparisonLabel).toBe("Baseline");
+		expect(request()?.highlights).toEqual([]);
 		expect(history.pushState).toHaveBeenLastCalledWith(
 			null,
 			"",
-			"https://viewer.example.com/?traceSource=https%3A%2F%2Fc.example.com%2Fapi&compareLabel=Main",
+			"https://viewer.example.com/?traceSource=https%3A%2F%2Fc.example.com%2Fapi&view=player",
 		);
+	});
+});
+
+describe("trace load message", () => {
+	const primary = encodeURIComponent("https://a.example.com/api");
+	const nextTrace = new URLSearchParams({
+		traceSource: "https://c.example.com/api",
+		traceToken: "token-c",
+		compareSource: "https://d.example.com/api",
+		compareToken: "token-d",
+		compareLabel: "Last passing run",
+		highlight: "span:0af7651916cd43dd~label:Failed here",
+	}).toString();
+
+	it("replaces the trace, its comparison and highlights with the message's", () => {
+		const { history, postMessage, parent } = stubWindow(
+			`https://viewer.example.com/?traceSource=${primary}&traceToken=token-a&compareLabel=Main&highlight=span%3Aabc&view=player&action=expand`,
+		);
+
+		const [request] = createTraceLoadRequestSignal();
+		postMessage({ type: "trace-viewer:load", search: `?${nextTrace}` }, parent);
+
+		expect(request()).toEqual({
+			origin: "message",
+			source: {
+				kind: "remote-api",
+				url: "https://c.example.com/api",
+				traceToken: "token-c",
+			},
+			comparison: {
+				kind: "remote-api",
+				url: "https://d.example.com/api",
+				traceToken: "token-d",
+			},
+			comparisonLabel: "Last passing run",
+			highlights: [{ spanId: "0af7651916cd43dd", label: "Failed here" }],
+		});
+		expect(history.pushState).not.toHaveBeenCalled();
+		expect(history.replaceState).toHaveBeenLastCalledWith(
+			null,
+			"",
+			"https://viewer.example.com/?view=player&action=expand&traceSource=https%3A%2F%2Fc.example.com%2Fapi&traceToken=token-c&compareSource=https%3A%2F%2Fd.example.com%2Fapi&compareToken=token-d&compareLabel=Last+passing+run&highlight=span%3A0af7651916cd43dd%7Elabel%3AFailed+here",
+		);
+	});
+
+	it("leaves out a comparison the message doesn't name", () => {
+		const { postMessage, parent } = stubWindow(
+			`https://viewer.example.com/?traceSource=${primary}&compareSource=${encodeURIComponent("https://b.example.com/api")}`,
+		);
+
+		const [request] = createTraceLoadRequestSignal();
+		postMessage(
+			{
+				type: "trace-viewer:load",
+				search: "traceSource=https%3A%2F%2Fc.example.com%2Fapi",
+			},
+			parent,
+		);
+
+		expect(request()?.source).toMatchObject({
+			url: "https://c.example.com/api",
+		});
+		expect(request()?.comparison).toBeNull();
+	});
+
+	it("ignores messages from anyone but the embedding page", () => {
+		const { history, postMessage } = stubWindow(
+			`https://viewer.example.com/?traceSource=${primary}`,
+		);
+
+		const [request] = createTraceLoadRequestSignal();
+		postMessage({ type: "trace-viewer:load", search: nextTrace }, {});
+
+		expect(request()?.source).toMatchObject({
+			url: "https://a.example.com/api",
+		});
+		expect(history.replaceState).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps the trace on show when the message names none", () => {
+		const { postMessage, parent } = stubWindow(
+			`https://viewer.example.com/?traceSource=${primary}`,
+		);
+
+		const [request] = createTraceLoadRequestSignal();
+		postMessage({ type: "trace-viewer:load", search: "view=full" }, parent);
+
+		expect(request()?.source).toMatchObject({
+			url: "https://a.example.com/api",
+		});
 	});
 });
 
@@ -260,6 +354,10 @@ function stubWindow(href: string): {
 		pushState: ReturnType<typeof vi.fn>;
 		replaceState: ReturnType<typeof vi.fn>;
 	};
+	/** The embedding page, which the viewer takes load messages from */
+	parent: object;
+	/** Delivers a message to the viewer as if `source` had posted it */
+	postMessage: (data: unknown, source: object) => void;
 } {
 	let currentUrl = new URL(href);
 	const setCurrentUrl = (url: string) => {
@@ -273,13 +371,31 @@ function stubWindow(href: string): {
 			setCurrentUrl(url);
 		}),
 	};
+	const parent = {};
+	const messageListeners: Array<
+		(event: { data: unknown; source: object }) => void
+	> = [];
 	vi.stubGlobal("window", {
 		get location() {
 			return currentUrl;
 		},
 		history,
-		addEventListener: vi.fn(),
+		parent,
+		addEventListener: vi.fn(
+			(
+				type: string,
+				listener: (event: { data: unknown; source: object }) => void,
+			) => {
+				if (type === "message") messageListeners.push(listener);
+			},
+		),
 	});
 
-	return { history };
+	return {
+		history,
+		parent,
+		postMessage: (data, source) => {
+			for (const listener of messageListeners) listener({ data, source });
+		},
+	};
 }

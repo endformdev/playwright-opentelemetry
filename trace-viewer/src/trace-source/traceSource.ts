@@ -1,6 +1,20 @@
 import { type Accessor, createSignal } from "solid-js";
+import {
+	COMPARE_LABEL_QUERY_PARAM_NAME,
+	DEFAULT_COMPARISON_LABEL,
+	parseComparisonLabel,
+} from "../trace-viewer/viewerComparison";
+import {
+	parseViewerHighlights,
+	VIEWER_HIGHLIGHT_QUERY_PARAM_NAME,
+	type ViewerHighlight,
+} from "../trace-viewer/viewerHighlight";
 
-export type TraceLoadOrigin = "url" | "ui";
+/**
+ * Where the trace on show came from: the viewer's URL, its load form, or a
+ * message from the page embedding it (see TRACE_LOAD_MESSAGE_TYPE)
+ */
+export type TraceLoadOrigin = "url" | "ui" | "message";
 
 export interface TraceLoadRequest {
 	source: TraceSource;
@@ -10,7 +24,17 @@ export interface TraceLoadRequest {
 	 * `compareToken` in the URL; null without one
 	 */
 	comparison: TraceSource | null;
+	/** The caption over the comparison */
+	comparisonLabel: string;
+	/** The moments of this trace to point out, from `highlight` in the URL */
+	highlights: ViewerHighlight[];
 }
+
+/**
+ * `data.type` of the message an embedding page posts to the viewer to show
+ * another trace, with `data.search` holding that trace's query parameters
+ */
+const TRACE_LOAD_MESSAGE_TYPE = "trace-viewer:load";
 
 export type TraceLoadRequestSetter = (
 	source: TraceSource | null,
@@ -42,40 +66,90 @@ const TRACE_SOURCE_QUERY_PARAM_NAME = "traceSource";
 const TRACE_TOKEN_QUERY_PARAM_NAME = "traceToken";
 const COMPARE_SOURCE_QUERY_PARAM_NAME = "compareSource";
 const COMPARE_TOKEN_QUERY_PARAM_NAME = "compareToken";
+/**
+ * The query parameters that say which trace is on show and what to point out
+ * in it, as opposed to how the viewer looks, such as `view` and `action`
+ */
+const TRACE_QUERY_PARAM_NAMES = [
+	TRACE_SOURCE_QUERY_PARAM_NAME,
+	TRACE_TOKEN_QUERY_PARAM_NAME,
+	COMPARE_SOURCE_QUERY_PARAM_NAME,
+	COMPARE_TOKEN_QUERY_PARAM_NAME,
+	COMPARE_LABEL_QUERY_PARAM_NAME,
+	VIEWER_HIGHLIGHT_QUERY_PARAM_NAME,
+];
 const URL_PARSE_BASE = "http://trace-viewer.local";
 
 export function createTraceLoadRequestSignal(): [
 	Accessor<TraceLoadRequest | null>,
 	TraceLoadRequestSetter,
 ] {
-	const initialRequest = requestFromQueryParam();
+	const initialRequest = requestFromParams(currentParams(), "url");
 	const [request, setRequestInternal] = createSignal<TraceLoadRequest | null>(
 		initialRequest,
 	);
 	if (initialRequest) writeToQueryParam(initialRequest, "replace");
 
-	// Loading another trace drops the comparison: it was chosen for the last one.
+	// Loading another trace drops the comparison and the highlights: they were
+	// chosen for the last one.
 	const setRequest: TraceLoadRequestSetter = (source, origin = "ui") => {
-		const nextRequest = source ? { source, origin, comparison: null } : null;
+		const nextRequest = source
+			? {
+					source,
+					origin,
+					comparison: null,
+					comparisonLabel: DEFAULT_COMPARISON_LABEL,
+					highlights: [],
+				}
+			: null;
 		setRequestInternal(nextRequest);
-		writeToQueryParam(nextRequest, "push");
+		const params = currentParams();
+		params.delete(COMPARE_LABEL_QUERY_PARAM_NAME);
+		params.delete(VIEWER_HIGHLIGHT_QUERY_PARAM_NAME);
+		writeToQueryParam(nextRequest, "push", params);
 	};
 
-	// Handle browser back/forward navigation
 	if (typeof window !== "undefined") {
+		// Handle browser back/forward navigation
 		window.addEventListener("popstate", () => {
 			// Update signal from URL without pushing to history
-			const nextRequest = requestFromQueryParam();
+			const nextRequest = requestFromParams(currentParams(), "url");
 			setRequestInternal(nextRequest);
 			if (nextRequest) writeToQueryParam(nextRequest, "replace");
+		});
+
+		// The embedding page shows another trace in the same viewer, without
+		// loading the viewer again. The message replaces the URL's trace
+		// parameters, so the URL always says what is on show. Its history entry
+		// is replaced rather than added to: in an iframe, a new one would be the
+		// embedding page's too, and its back button would step through traces.
+		window.addEventListener("message", (event: MessageEvent) => {
+			if (window.parent === window || event.source !== window.parent) return;
+			const search = traceLoadMessageSearch(event.data);
+			if (search === null) return;
+
+			const params = withTraceParams(
+				currentParams(),
+				new URLSearchParams(search),
+			);
+			const nextRequest = requestFromParams(params, "message");
+			if (!nextRequest) return;
+			setRequestInternal(nextRequest);
+			writeToQueryParam(nextRequest, "replace", params);
 		});
 	}
 
 	return [request, setRequest];
 }
 
-function requestFromQueryParam(): TraceLoadRequest | null {
-	const params = new URLSearchParams(window.location.search);
+function currentParams(): URLSearchParams {
+	return new URLSearchParams(window.location.search);
+}
+
+function requestFromParams(
+	params: URLSearchParams,
+	origin: TraceLoadOrigin,
+): TraceLoadRequest | null {
 	const source = parseTraceSourceInput(
 		params.get(TRACE_SOURCE_QUERY_PARAM_NAME),
 		params.get(TRACE_TOKEN_QUERY_PARAM_NAME),
@@ -86,7 +160,13 @@ function requestFromQueryParam(): TraceLoadRequest | null {
 		params.get(COMPARE_SOURCE_QUERY_PARAM_NAME),
 		params.get(COMPARE_TOKEN_QUERY_PARAM_NAME),
 	);
-	return { source, origin: "url", comparison };
+	return {
+		source,
+		origin,
+		comparison,
+		comparisonLabel: parseComparisonLabel(params),
+		highlights: parseViewerHighlights(params),
+	};
 }
 
 export function readTraceTokenQueryParam(): string | null {
@@ -98,8 +178,8 @@ export function readTraceTokenQueryParam(): string | null {
 function writeToQueryParam(
 	request: TraceLoadRequest | null,
 	historyMode: "push" | "replace",
+	params: URLSearchParams = currentParams(),
 ): void {
-	const params = new URLSearchParams(window.location.search);
 	writeSourceParams(
 		params,
 		request?.source ?? null,
@@ -216,4 +296,29 @@ function serializeTraceSource(source: TraceSource): string {
 		case "remote-api":
 			return source.url;
 	}
+}
+
+/** The query parameters a load message carries, or null if it isn't one. */
+function traceLoadMessageSearch(data: unknown): string | null {
+	if (typeof data !== "object" || data === null) return null;
+	const message = data as { type?: unknown; search?: unknown };
+	if (message.type !== TRACE_LOAD_MESSAGE_TYPE) return null;
+	return typeof message.search === "string" ? message.search : null;
+}
+
+/**
+ * The viewer's parameters with another trace's in place of its own. Anything
+ * else the message holds, such as `view`, is left out: how the viewer looks
+ * is set once, by the URL it was opened with.
+ */
+function withTraceParams(
+	params: URLSearchParams,
+	traceParams: URLSearchParams,
+): URLSearchParams {
+	const next = new URLSearchParams(params);
+	for (const name of TRACE_QUERY_PARAM_NAMES) next.delete(name);
+	for (const [name, value] of traceParams) {
+		if (TRACE_QUERY_PARAM_NAMES.includes(name)) next.append(name, value);
+	}
+	return next;
 }

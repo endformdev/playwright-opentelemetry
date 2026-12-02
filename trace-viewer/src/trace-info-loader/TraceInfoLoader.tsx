@@ -1,7 +1,9 @@
 import {
+	createComputed,
 	createResource,
 	type InitializedResource,
 	type Accessor,
+	on,
 	onCleanup,
 	type Resource,
 } from "solid-js";
@@ -85,26 +87,33 @@ export function useTraceInfoLoader(
 		if (!src) return undefined;
 		return loadTraceSource(src, slot);
 	});
-	const [screenshots] = createResource(
-		() =>
-			traceInfoData.state === "ready"
-				? traceInfoData()?.loadScreenshots
-				: undefined,
+	const readyData = () =>
+		traceInfoData.state === "ready" ? traceInfoData() : undefined;
+	const [screenshots, { mutate: setScreenshots }] = createResource(
+		() => readyData()?.loadScreenshots,
 		(loadScreenshots) => loadScreenshots(),
 		{ initialValue: [] },
 	);
-	const [actions] = createResource(
-		() =>
-			traceInfoData.state === "ready"
-				? traceInfoData()?.loadActions
-				: undefined,
+	const [actions, { mutate: setActions }] = createResource(
+		() => readyData()?.loadActions,
 		(loadActions) => loadActions().catch(() => []),
 		{ initialValue: [] },
 	);
+	// A resource keeps its value while it loads another, so without this the
+	// next trace would show the last one's screenshots until its own arrive.
+	createComputed(
+		on(
+			readyData,
+			() => {
+				setScreenshots([]);
+				setActions([]);
+			},
+			{ defer: true },
+		),
+	);
 
 	const traceInfo = (): TraceInfo | undefined => {
-		if (traceInfoData.state !== "ready") return undefined;
-		const data = traceInfoData();
+		const data = readyData();
 		if (!data) return undefined;
 		return {
 			testInfo: data.testInfo,

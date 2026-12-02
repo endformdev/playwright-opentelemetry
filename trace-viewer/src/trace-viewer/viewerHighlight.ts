@@ -148,11 +148,6 @@ export function parseViewerHighlights(
 		.slice(0, MAX_HIGHLIGHTS);
 }
 
-export function readViewerHighlightsFromQueryParams(): ViewerHighlight[] {
-	if (typeof window === "undefined") return [];
-	return parseViewerHighlights(new URLSearchParams(window.location.search));
-}
-
 export interface ViewerHighlightSpans {
 	/** Every span of the trace, by ID */
 	spanById: ReadonlyMap<string, Span>;
