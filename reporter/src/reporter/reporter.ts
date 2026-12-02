@@ -1071,8 +1071,8 @@ function parseApiRequests(
 /**
  * A param as a span attribute, which holds primitives and string arrays.
  * Any other value, `null` included, is written as JSON with the keys of each
- * object in order, so the same value is always the same text, as Endform
- * reads it. Playwright has already sent the params as JSON: a regular
+ * object in order, so the same value is always the same text. Playwright
+ * has already sent the params as JSON: a regular
  * expression arrives as `{}`, and `undefined` not at all.
  */
 function toStepParamAttribute(
@@ -1099,7 +1099,8 @@ function withSortedKeys(value: unknown): unknown {
 	if (isRecord(value)) {
 		return Object.fromEntries(
 			Object.keys(value)
-				// By their UTF-8 bytes, as Rust orders strings.
+				// By their UTF-8 bytes, which doesn't depend on how a language
+				// stores strings.
 				.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
 				.map((key) => [key, withSortedKeys(value[key])]),
 		);

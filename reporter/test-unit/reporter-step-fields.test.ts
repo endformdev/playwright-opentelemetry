@@ -21,9 +21,8 @@ vi.mock("../src/reporter/sender", () => ({
 import { sendSpans } from "../src/reporter/sender";
 
 /**
- * A step as Playwright's `stepBegin` event reports it, and so as Endform's
- * runner reads it: `extra` holds the event's fields beside the ones every
- * step has.
+ * A step as Playwright's `stepBegin` event reports it: `extra` holds the
+ * event's fields beside the ones every step has.
  */
 interface StepBegin {
 	category: string;
@@ -251,8 +250,8 @@ describe("PlaywrightOpentelemetryReporter - step fields", () => {
 });
 
 /**
- * A step read back from its span, as a model build reads it: each param as
- * text, a string as it is and any other value as JSON.
+ * A step read back from its span, with each param as text: a string as it
+ * is and any other value as JSON.
  */
 function readStep(span: Span) {
 	const attributes = span.attributes;
@@ -285,8 +284,8 @@ function readStep(span: Span) {
 }
 
 /**
- * The params as Endform's runner reads them from the step event: a string as
- * it is, and any other value as JSON with the keys of each object in order.
+ * The params as text, read from Playwright's step: a string as it is, and
+ * any other value as JSON with the keys of each object in order.
  */
 function paramTexts(params: Record<string, unknown>): Record<string, string> {
 	return Object.fromEntries(

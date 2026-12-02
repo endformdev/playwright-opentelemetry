@@ -19,7 +19,7 @@ interface Attempt {
 	result: TestResult;
 }
 
-/** A step's fields as a test model reads them, wherever they came from. */
+/** A step's fields, read from Playwright's step or from its span. */
 interface StepFields {
 	title: string;
 	category: string;
@@ -36,12 +36,11 @@ interface StepNode {
 }
 
 /**
- * Checks that the step spans the reporter wrote for ./step-fields.spec.ts hold
- * every field of the steps Playwright reported, and fails the run when they
- * don't. Endform's runner reads a test's steps from Playwright's step events,
- * and builds test models from the spans later, so both have to be the same
- * steps, in the same tree, with the same fields: the tree of steps outside
- * hooks, with the steps inside each in the order they started.
+ * Checks that the step spans the reporter wrote for ./step-fields.spec.ts give
+ * back the steps Playwright reported, and fails the run when they don't: the
+ * same steps, in the same tree and order, with the same fields. Inside hooks
+ * the reporter leaves out its own fixture's steps, so only the steps outside
+ * hooks are compared.
  */
 export default class StepFieldsReporter implements Reporter {
 	private rootDir = "";
@@ -86,13 +85,13 @@ export default class StepFieldsReporter implements Reporter {
 
 	private compare(attempt: Attempt, trace: OtlpExport): void {
 		// Playwright builds a result's steps from its `stepBegin` events, field
-		// for field, as Endform's runner reads them.
+		// for field.
 		const body = this.reportedTree(attempt.result.steps).filter(
 			(root) => root.fields.category !== "hook",
 		);
 		// The reporter leaves out its fixture's steps, and puts the test's
-		// call site in place of its request wrapper: neither may be in the
-		// test body, where the runner reads steps.
+		// call site in place of its request wrapper: neither may happen in
+		// the test body.
 		for (const step of descendants(body)) {
 			const file = step.fields.location?.file ?? "";
 			if (file.startsWith("node:") || /(^|\/)dist\//.test(file)) {
@@ -262,8 +261,8 @@ function locationOf(
 }
 
 /**
- * The params as Endform's runner reads them from the step event: a string as
- * it is, any other value as JSON with the keys of each object in order.
+ * The params as text, read from Playwright's step: a string as it is, any
+ * other value as JSON with the keys of each object in order.
  */
 function paramTexts(params: unknown): StepFields["params"] {
 	if (typeof params !== "object" || params === null) {
@@ -308,8 +307,8 @@ function lines(steps: StepNode[], depth = 0): string[] {
 }
 
 /**
- * The file as Endform's `relative_file` makes it: relative to `rootDir` when
- * it is absolute, with `/` between its parts.
+ * The file as `code.file.path` should hold it: relative to `rootDir` when it
+ * is absolute, with `/` between its parts.
  */
 function relativeFile(rootDir: string, file: string): string {
 	const relative = path.isAbsolute(file) ? path.relative(rootDir, file) : file;
