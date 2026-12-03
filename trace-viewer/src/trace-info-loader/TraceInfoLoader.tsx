@@ -3,7 +3,7 @@ import {
 	createEffect,
 	createMemo,
 	createSignal,
-	onSettled,
+	onCleanup,
 } from "solid-js";
 import type { TraceAction } from "../service-worker/screenshotZip";
 import type { TraceSource } from "../trace-source";
@@ -183,7 +183,7 @@ export function useTraceInfoLoader(
 	});
 
 	// Release the slot's screenshots when the viewer goes
-	onSettled(() => () => {
+	onCleanup(() => {
 		unloadTrace(slot);
 	});
 

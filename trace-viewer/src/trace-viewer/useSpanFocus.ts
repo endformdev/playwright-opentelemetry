@@ -101,8 +101,7 @@ export function useSpanFocus(options: SpanFocusOptions): SpanFocus {
 		// after its step), so bring both into view.
 		const startMs = Math.min(span.startOffsetMs, timeMs);
 		const endMs = Math.max(span.startOffsetMs + span.durationMs, timeMs);
-		const current = untrack(viewport);
-		animateTo(
+		animateTo((current) =>
 			view === "fit"
 				? fitTimeRange(current, startMs, endMs)
 				: panTimeRangeIntoView(current, startMs, endMs, timeMs),

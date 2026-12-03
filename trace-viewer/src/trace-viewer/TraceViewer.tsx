@@ -533,8 +533,8 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 		if (isHorizontalScroll) {
 			e.preventDefault();
 
-			const visibleDuration =
-				viewport().visibleEndMs - viewport().visibleStartMs;
+			const shown = displayedViewport();
+			const visibleDuration = shown.visibleEndMs - shown.visibleStartMs;
 			const panDeltaMs = (e.deltaX * PAN_SENSITIVITY * visibleDuration) / 100;
 			pan(panDeltaMs);
 		}
@@ -551,7 +551,9 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 	 */
 	const handleRulerSeek = (timeMs: number, stepId?: string) => {
 		lock(timeMs, stepId ? { type: "step", id: stepId } : null, "ruler");
-		animateTo(panTimeRangeIntoView(viewport(), timeMs, timeMs, timeMs));
+		animateTo((current) =>
+			panTimeRangeIntoView(current, timeMs, timeMs, timeMs),
+		);
 	};
 
 	/** The highlights the trace has spans for */
@@ -682,20 +684,14 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 
 		if (!spanId) {
 			// Clearing search hover
-			const currentMode = mode();
-			if (currentMode === "search-override") {
-				exitSearchOverride();
-			}
+			exitSearchOverride();
 			setHoverPosition(null);
 			setHoveredElement(null);
 			return;
 		}
 
 		// Entering search hover - enter search-override mode if locked
-		const currentMode = mode();
-		if (currentMode === "locked") {
-			enterSearchOverride();
-		}
+		enterSearchOverride();
 
 		// Find the span
 		const span = spanById().get(spanId);

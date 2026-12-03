@@ -201,4 +201,15 @@ describe("useTraceInfoLoader", () => {
 			dispose();
 		}
 	});
+
+	it("unloads its slot even when disposed before the first flush", () => {
+		let dispose!: () => void;
+		createRoot((d) => {
+			dispose = d;
+			useTraceInfoLoader(() => null, "comparison");
+		});
+
+		dispose();
+		expect(loaders.unloadTrace).toHaveBeenCalledWith("comparison");
+	});
 });

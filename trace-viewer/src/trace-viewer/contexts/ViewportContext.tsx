@@ -5,7 +5,7 @@ import {
 	createEffect,
 	createMemo,
 	createSignal,
-	onSettled,
+	onCleanup,
 	untrack,
 	useContext,
 } from "solid-js";
@@ -51,6 +51,10 @@ export type ViewportUpdate =
 	| TimelineViewport
 	| ((shown: TimelineViewport) => TimelineViewport);
 
+export type ViewportAnimationTarget =
+	| TimelineViewport
+	| ((target: TimelineViewport) => TimelineViewport | null);
+
 export interface ViewportContextValue {
 	// State
 	/**
@@ -88,9 +92,10 @@ export interface ViewportContextValue {
 	/**
 	 * Moves to a viewport, animating from what is on screen. Elements following
 	 * the move animate even when the viewport stays put, so lines placed at a
-	 * new time slide there.
+	 * new time slide there. Pass a function to derive the destination from the
+	 * latest target viewport (returning null to skip the move).
 	 */
-	animateTo: (target: TimelineViewport) => void;
+	animateTo: (target: ViewportAnimationTarget) => void;
 	pan: (deltaMs: number) => void;
 	zoom: (focalPosition: number, zoomDelta: number) => void;
 	zoomToRange: (startMs: number, endMs: number) => void;
@@ -141,9 +146,12 @@ export function ViewportProvider(props: ViewportProviderProps) {
 		setTransition(null);
 	};
 	// Leaving, only the clock needs stopping
-	onSettled(() => () => activeTransition?.clock.cancel());
+	onCleanup(() => activeTransition?.clock.cancel());
 
-	const animateTo = (target: TimelineViewport) => {
+	const animateTo = (update: ViewportAnimationTarget) => {
+		const target =
+			typeof update === "function" ? update(targetViewport) : update;
+		if (!target) return;
 		const from = displayedViewport();
 		stopTransition();
 		setTargetViewport(target);
@@ -260,15 +268,12 @@ export function useViewportContext(): ViewportContextValue {
  */
 export function useViewportLayer(element: () => HTMLElement | undefined): void {
 	const { transition } = useViewportContext();
-	let animation: Animation | undefined;
-	const showLabels = () => element()?.removeAttribute("data-labels-hidden");
 
 	createEffect(
 		() => [transition(), element()] as const,
 		([active, target]) => {
-			animation?.cancel();
-			animation = undefined;
 			if (!target) return;
+			const showLabels = () => target.removeAttribute("data-labels-hidden");
 
 			const { scale, translate } = active
 				? getViewportTransform(active.from, active.to)
@@ -282,7 +287,7 @@ export function useViewportLayer(element: () => HTMLElement | undefined): void {
 			if (changesScale(active!.from, active!.to)) {
 				target.setAttribute("data-labels-hidden", "");
 			}
-			animation = target.animate(
+			const animation = target.animate(
 				[
 					{
 						transform: `translateX(${translate * 100}%) scaleX(${scale})`,
@@ -294,8 +299,7 @@ export function useViewportLayer(element: () => HTMLElement | undefined): void {
 			);
 			// Only the latest animation finishes; replaced ones are cancelled.
 			animation.onfinish = showLabels;
+			return () => animation.cancel();
 		},
 	);
-
-	onSettled(() => () => animation?.cancel());
 }

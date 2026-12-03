@@ -6,7 +6,7 @@ import {
 } from "./panelSizing";
 import { ComparisonScreens } from "./StepViewer";
 import { type ViewerPanels, viewerSettingsFromPanels } from "./viewerPanels";
-import { createViewerSettings } from "./viewerSettings";
+import { readViewerSettings } from "./viewerSettings";
 
 /** How long one pulse of a skeleton takes; see the `skeleton` utility */
 const SKELETON_PULSE_MS = 2000;
@@ -43,7 +43,7 @@ export function TraceViewerSkeleton(props: TraceViewerSkeletonProps) {
 	const panels = untrack(() => props.panels);
 	const settings = panels
 		? viewerSettingsFromPanels(panels)
-		: untrack(createViewerSettings().settings);
+		: readViewerSettings();
 	const showHeader = panels?.header ?? true;
 	const showRuler = panels?.ruler ?? true;
 	const showDetails = panels?.details ?? true;
