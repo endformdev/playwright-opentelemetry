@@ -1,4 +1,4 @@
-import { type Accessor, createSignal } from "solid-js";
+import { type Accessor, createEffect, createSignal } from "solid-js";
 import { PLAYBACK_SPEEDS, type PlaybackSpeed } from "./playback";
 
 /**
@@ -92,6 +92,11 @@ export type SetViewerSetting = <Key extends ViewerSettingKey>(
 	value: ViewerSettings[Key],
 ) => void;
 
+/** Reads the viewer settings saved in the browser, or the defaults. */
+export function readViewerSettings(): ViewerSettings {
+	return parseViewerSettings(readStoredSettings());
+}
+
 /**
  * @param initial Settings chosen for this page load (e.g. by the URL). They
  * are used instead of the saved settings, and later changes are kept in
@@ -101,21 +106,24 @@ export function createViewerSettings(initial?: ViewerSettings): {
 	settings: Accessor<ViewerSettings>;
 	setSetting: SetViewerSetting;
 } {
-	// Kept here too, as writes reach readers only at the next flush: several
-	// changes in one event build on each other.
-	let current = initial ?? parseViewerSettings(readStoredSettings());
-	const [settings, setSettings] = createSignal(current);
+	const [settings, setSettings] = createSignal(initial ?? readViewerSettings());
+
+	if (!initial) {
+		createEffect(
+			settings,
+			(current) => {
+				try {
+					localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
+				} catch {
+					// Storage can be unavailable (private mode, quota); keep in memory.
+				}
+			},
+			{ defer: true },
+		);
+	}
 
 	const setSetting: SetViewerSetting = (key, value) => {
-		const next = { ...current, [key]: value };
-		current = next;
-		setSettings(next);
-		if (initial) return;
-		try {
-			localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-		} catch {
-			// Storage can be unavailable (private mode, quota); keep in memory.
-		}
+		setSettings((prev) => ({ ...prev, [key]: value }));
 	};
 
 	return { settings, setSetting };

@@ -1,4 +1,4 @@
-import { type Accessor, createEffect, createSignal, onSettled } from "solid-js";
+import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
 import { useHoverContext } from "./contexts/HoverContext";
 import { useViewportContext } from "./contexts/ViewportContext";
 import {
@@ -68,15 +68,14 @@ export function usePlayback(options: PlaybackOptions): Playback {
 		frame = undefined;
 		setPlaying(false);
 	};
-	onSettled(() => () => {
+	onCleanup(() => {
 		if (frame !== undefined) cancelAnimationFrame(frame);
 	});
 
 	const showPosition = () => {
 		lock(position.timeMs, null, "playback");
 		setHeld(getHeldPlayback(position, options.holds(), options.endMs()));
-		const next = followPlayhead(viewport(), position.timeMs);
-		if (next) animateTo(next);
+		animateTo((current) => followPlayhead(current, position.timeMs));
 	};
 
 	const tick = (now: number) => {
@@ -116,7 +115,7 @@ export function usePlayback(options: PlaybackOptions): Playback {
 	};
 
 	const toggle = () => {
-		if (playing()) pause();
+		if (frame !== undefined) pause();
 		else play();
 	};
 
