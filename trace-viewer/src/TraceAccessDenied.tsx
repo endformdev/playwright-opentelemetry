@@ -30,7 +30,7 @@ export function TraceAccessDenied(props: TraceAccessDeniedProps) {
 				<button
 					type="button"
 					class="mt-6 text-sm font-medium text-ink-muted underline underline-offset-2 hover:text-ink"
-					onClick={props.onLoadAnother}
+					onClick={() => props.onLoadAnother()}
 				>
 					Load a different trace
 				</button>

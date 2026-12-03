@@ -1,4 +1,4 @@
-import { createEffect, createMemo, For, on } from "solid-js";
+import { createEffect, createMemo, For, untrack } from "solid-js";
 import { isErrorSpan } from "../../trace-data-loader/exportToSpans";
 import {
 	LABEL_FADE_IN_MS,
@@ -38,7 +38,8 @@ export function SpanTimelinePanel(props: SpanTimelinePanelProps) {
 	useViewportLayer(() => layerRef);
 
 	const spans = createMemo(() => props.layout.bars.map((bar) => bar.span));
-	const appearanceOf = props.definition.createAppearance(spans);
+	// A panel keeps its definition for as long as it is mounted.
+	const appearanceOf = untrack(() => props.definition).createAppearance(spans);
 
 	const visibleBars = createMemo(() =>
 		props.layout.bars.filter((bar) =>
@@ -51,28 +52,28 @@ export function SpanTimelinePanel(props: SpanTimelinePanelProps) {
 	);
 
 	createEffect(
-		on(
-			() => props.revealRequest,
-			(request) => {
-				const bar = request && props.layout.byId.get(request.spanId);
-				if (!bar || !scrollerRef) return;
-				const top = PLOT_PADDING_Y_PX + bar.row * ROW_HEIGHT;
-				const bottom = top + BAR_HEIGHT;
-				if (request.align === "center") {
-					scrollerRef.scrollTop =
-						top + BAR_HEIGHT / 2 - scrollerRef.clientHeight / 2;
-				} else if (top - REVEAL_MARGIN_TOP_PX < scrollerRef.scrollTop) {
-					scrollerRef.scrollTop = top - REVEAL_MARGIN_TOP_PX;
-				} else if (
-					bottom + REVEAL_MARGIN_BOTTOM_PX >
-					scrollerRef.scrollTop + scrollerRef.clientHeight
-				) {
-					scrollerRef.scrollTop =
-						bottom + REVEAL_MARGIN_BOTTOM_PX - scrollerRef.clientHeight;
-				}
-			},
-			{ defer: true },
-		),
+		() => props.revealRequest,
+		(request) => {
+			// Only a new request scrolls; the layout is read as it is now.
+			const layout = untrack(() => props.layout);
+			const bar = request && layout.byId.get(request.spanId);
+			if (!bar || !scrollerRef) return;
+			const top = PLOT_PADDING_Y_PX + bar.row * ROW_HEIGHT;
+			const bottom = top + BAR_HEIGHT;
+			if (request.align === "center") {
+				scrollerRef.scrollTop =
+					top + BAR_HEIGHT / 2 - scrollerRef.clientHeight / 2;
+			} else if (top - REVEAL_MARGIN_TOP_PX < scrollerRef.scrollTop) {
+				scrollerRef.scrollTop = top - REVEAL_MARGIN_TOP_PX;
+			} else if (
+				bottom + REVEAL_MARGIN_BOTTOM_PX >
+				scrollerRef.scrollTop + scrollerRef.clientHeight
+			) {
+				scrollerRef.scrollTop =
+					bottom + REVEAL_MARGIN_BOTTOM_PX - scrollerRef.clientHeight;
+			}
+		},
+		{ defer: true },
 	);
 
 	return (
@@ -100,21 +101,21 @@ export function SpanTimelinePanel(props: SpanTimelinePanelProps) {
 				>
 					<For each={visibleBars()}>
 						{(bar) => {
-							const appearance = appearanceOf(bar.span);
+							const appearance = createMemo(() => appearanceOf(bar.span));
 							const isError = isErrorSpan(bar.span);
 							return (
 								<SpanBar
 									id={bar.id}
-									name={appearance.name}
-									subtitle={appearance.subtitle}
+									name={appearance().name}
+									subtitle={appearance().subtitle}
 									startOffset={bar.startOffset}
 									duration={bar.duration}
 									row={bar.row}
-									color={isError ? ERROR_SPAN_COLOR : appearance.color}
+									color={isError ? ERROR_SPAN_COLOR : appearance().color}
 									isError={isError}
 									isFocused={props.focusedSpanId === bar.id}
-									events={appearance.events}
-									icon={appearance.icon}
+									events={appearance().events}
+									icon={appearance().icon}
 									onHover={props.onBarHover}
 									matchedSpanIds={props.matchedSpanIds}
 									hoveredSearchSpanId={props.hoveredSearchSpanId}

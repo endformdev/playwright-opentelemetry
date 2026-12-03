@@ -1,11 +1,11 @@
-import {
-	Menu,
-	type MenuHighlightChangeDetails,
-	type MenuOpenChangeDetails,
-} from "@ark-ui/solid/menu";
-import { CircleAlert } from "lucide-solid";
 import { For, Show } from "solid-js";
-import { Portal } from "solid-js/web";
+import {
+	type HighlightChangeDetails,
+	Menu,
+	type OpenChangeDetails,
+} from "../../headless/menu";
+import { Portal } from "../../headless/portal";
+import { CircleAlert } from "./icons";
 import type { Span } from "../../trace-data-loader/exportToSpans";
 import { formatStepTitle } from "../../trace-data-loader/stepTitle";
 import { formatDuration } from "../formatters";
@@ -19,11 +19,11 @@ export interface ErrorSpansDropdownProps {
 export function ErrorSpansDropdown(props: ErrorSpansDropdownProps) {
 	const errorCount = () => props.spans.length;
 
-	const handleOpenChange = (details: MenuOpenChangeDetails) => {
+	const handleOpenChange = (details: OpenChangeDetails) => {
 		if (!details.open) props.onSpanHover?.(null);
 	};
 
-	const handleHighlightChange = (details: MenuHighlightChangeDetails) => {
+	const handleHighlightChange = (details: HighlightChangeDetails) => {
 		props.onSpanHover?.(details.highlightedValue);
 	};
 
@@ -41,13 +41,15 @@ export function ErrorSpansDropdown(props: ErrorSpansDropdownProps) {
 		>
 			<Menu.Trigger
 				type="button"
-				class="inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-full border px-2.5 text-sm font-semibold leading-none transition-colors"
-				classList={{
-					"border-hairline-danger bg-surface-danger text-ink-danger-strong hover:bg-surface-danger-strong":
-						errorCount() > 0,
-					"border-hairline bg-surface-subtle text-hairline-strong":
-						errorCount() === 0,
-				}}
+				class={[
+					"inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-full border px-2.5 text-sm font-semibold leading-none transition-colors",
+					{
+						"border-hairline-danger bg-surface-danger text-ink-danger-strong hover:bg-surface-danger-strong":
+							errorCount() > 0,
+						"border-hairline bg-surface-subtle text-hairline-strong":
+							errorCount() === 0,
+					},
+				]}
 				disabled={errorCount() === 0}
 				aria-label={`${errorCount()} error spans`}
 				data-testid="error-spans-button"
@@ -79,7 +81,7 @@ export function ErrorSpansDropdown(props: ErrorSpansDropdownProps) {
 									<Menu.Item
 										value={span.id}
 										valueText={formatStepTitle(span)}
-										class="block w-full cursor-pointer border-b border-hairline-subtle px-4 py-3 text-left last:border-b-0 data-[highlighted]:bg-surface-danger"
+										class="block w-full cursor-pointer border-b border-hairline-subtle px-4 py-3 text-left last:border-b-0 data-highlighted:bg-surface-danger"
 										data-testid="error-spans-item"
 										onSelect={handleItemSelect(span)}
 									>

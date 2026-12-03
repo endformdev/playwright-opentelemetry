@@ -1,11 +1,5 @@
-import {
-	children,
-	createSignal,
-	type JSX,
-	onCleanup,
-	Show,
-	splitProps,
-} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { children, createSignal, omit, onCleanup, Show } from "solid-js";
 import type {
 	ScreenshotInfo,
 	TestStatus,
@@ -94,7 +88,8 @@ const COMPARISON_SCALE = 0.85;
 export function StepViewer(props: StepViewerProps) {
 	// Each read of a JSX prop creates it anew, so resolve it just once.
 	const filmstrip = children(() => props.filmstrip);
-	const [, controlBarProps] = splitProps(props, [
+	const controlBarProps = omit(
+		props,
 		"screenshot",
 		"screenshotAtMs",
 		"actions",
@@ -106,7 +101,7 @@ export function StepViewer(props: StepViewerProps) {
 		"ref",
 		"ruler",
 		"filmstrip",
-	]);
+	);
 	const primaryScreen = (onImageLoad?: (image: HTMLImageElement) => void) => (
 		<PrimaryScreen
 			screenshot={props.screenshot}
@@ -123,7 +118,7 @@ export function StepViewer(props: StepViewerProps) {
 			ref={props.ref}
 			class="flex h-full flex-col bg-surface outline-none"
 			aria-label="Step viewer"
-			tabIndex={0}
+			tabindex={0}
 		>
 			<Show
 				when={filmstrip()}
@@ -131,7 +126,7 @@ export function StepViewer(props: StepViewerProps) {
 					<div
 						class="relative min-h-0 flex-1 cursor-pointer bg-surface-stage p-3"
 						data-testid="step-viewer-screen"
-						onClick={props.onTogglePlayback}
+						onClick={() => props.onTogglePlayback()}
 					>
 						<Show when={props.comparison} fallback={primaryScreen()}>
 							{(comparison) => (
@@ -257,8 +252,10 @@ export function ComparisonScreens(props: {
 	return (
 		<div
 			ref={(element) => observer.observe(element)}
-			class="flex h-full items-center justify-center gap-3"
-			classList={{ "flex-col": choice().layout === "stacked" }}
+			class={[
+				"flex h-full items-center justify-center gap-3",
+				{ "flex-col": choice().layout === "stacked" },
+			]}
 			data-testid="step-viewer-comparison-layout"
 			data-layout={choice().layout}
 		>
@@ -331,14 +328,16 @@ function Caption(props: {
 			<Show when={props.testStatus}>
 				{(status) => (
 					<span
-						class="flex-shrink-0"
-						classList={{
-							"text-ink-success-strong": status() === "passed",
-							"text-ink-danger-strong":
-								status() === "failed" || status() === "timedOut",
-							"text-ink-muted":
-								status() === "skipped" || status() === "interrupted",
-						}}
+						class={[
+							"flex-shrink-0",
+							{
+								"text-ink-success-strong": status() === "passed",
+								"text-ink-danger-strong":
+									status() === "failed" || status() === "timedOut",
+								"text-ink-muted":
+									status() === "skipped" || status() === "interrupted",
+							},
+						]}
 						data-testid="step-viewer-caption-status"
 					>
 						{STATUS_LABELS[status()]}

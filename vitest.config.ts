@@ -2,24 +2,35 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
 	test: {
-		include: [
-			"reporter/test-unit/**/*.test.ts",
-			"trace-viewer/src/**/*.{test,spec}.{ts,tsx}",
-			"trace-api/src/**/*.{test,spec}.{ts,tsx}",
+		projects: [
+			{
+				test: {
+					name: "node",
+					include: [
+						"reporter/test-unit/**/*.test.ts",
+						"trace-api/src/**/*.{test,spec}.{ts,tsx}",
+					],
+				},
+			},
+			{
+				resolve: {
+					conditions: ["browser", "development"],
+				},
+				ssr: {
+					resolve: {
+						conditions: ["browser", "development"],
+					},
+				},
+				test: {
+					name: "trace-viewer",
+					include: ["trace-viewer/src/**/*.{test,spec}.{ts,tsx}"],
+					server: {
+						deps: {
+							inline: [/^solid-js/],
+						},
+					},
+				},
+			},
 		],
 	},
 });
-
-// import { defineConfig } from "vitest/config";
-
-// export default defineConfig({
-//   test: {
-//     env: {
-//       TZ: "UTC",
-//     },
-//     projects: [
-//       "reporter",
-// 	  "trace-viewer",
-//     ],
-//   },
-// });

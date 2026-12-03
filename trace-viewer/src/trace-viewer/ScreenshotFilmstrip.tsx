@@ -1,12 +1,5 @@
-import {
-	createMemo,
-	createSignal,
-	For,
-	onCleanup,
-	onMount,
-	Show,
-} from "solid-js";
-import { Portal } from "solid-js/web";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import type { ScreenshotInfo } from "../trace-info-loader";
 import {
 	countFilmstripSlots,
@@ -76,7 +69,7 @@ export function ScreenshotFilmstrip(props: ScreenshotFilmstripProps) {
 	const aspectRatios = new Map<string, number>();
 	const [aspectVersion, setAspectVersion] = createSignal(0);
 
-	onMount(() => {
+	onSettled(() => {
 		const observer = new ResizeObserver(() => {
 			if (rootRef) {
 				setSize({ width: rootRef.clientWidth, height: rootRef.clientHeight });
@@ -85,7 +78,7 @@ export function ScreenshotFilmstrip(props: ScreenshotFilmstripProps) {
 		});
 		if (rootRef) observer.observe(rootRef);
 		if (plotRef) observer.observe(plotRef);
-		onCleanup(() => observer.disconnect());
+		return () => observer.disconnect();
 	});
 
 	const pages = createMemo(() => groupScreenshotsByPage(props.screenshots));

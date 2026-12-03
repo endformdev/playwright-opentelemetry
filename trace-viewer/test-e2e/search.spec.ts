@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { generateTraceId, TraceDataBuilder } from "./test-data-builder";
 import { TraceViewerPage } from "./page-objects/trace-viewer-page";
 

@@ -5,7 +5,7 @@ import {
 	type FrameLocator,
 	type Page,
 	test,
-} from "@playwright/test";
+} from "./fixtures";
 import {
 	TRACE_API_URL,
 	TraceViewerPage,

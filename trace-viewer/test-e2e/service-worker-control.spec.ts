@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "./fixtures";
 import {
 	StepViewerComponent,
 	TRACE_API_URL,

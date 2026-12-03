@@ -17,3 +17,8 @@ catalog:
   tsx: ^4.22.3
   typescript: 6.0.3
   vitest: 4.1.7
+
+overrides:
+  # @solidjs/vite-plugin depends on ^2.0.0; keep the compiler in step with
+  # @solidjs/web, whose helpers each compiler release calls.
+  "@solidjs/compiler": 2.0.3

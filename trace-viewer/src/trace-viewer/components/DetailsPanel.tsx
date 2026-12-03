@@ -2,8 +2,8 @@ import {
 	createEffect,
 	createMemo,
 	createSignal,
+	flush,
 	For,
-	on,
 	onCleanup,
 	Show,
 } from "solid-js";
@@ -147,8 +147,8 @@ export function DetailsPanel(props: DetailsPanelProps) {
 				return;
 			}
 
-			// Signal writes outside a batch apply to the DOM synchronously,
-			// so the spacer is in place before we measure and scroll below.
+			// Flushed at once, so the spacer is in place before we measure and
+			// scroll below.
 			spacerLayoutKey = detailsLayoutKey();
 			setBottomSpacerHeight(
 				Math.max(
@@ -158,6 +158,7 @@ export function DetailsPanel(props: DetailsPanelProps) {
 						element.offsetHeight,
 				),
 			);
+			flush();
 
 			const elementRect = element.getBoundingClientRect();
 			const containerRect = containerRef.getBoundingClientRect();
@@ -175,26 +176,24 @@ export function DetailsPanel(props: DetailsPanelProps) {
 	};
 
 	createEffect(
-		on(
-			[() => props.focusedElement, detailsLayoutKey],
-			([focused, layoutKey]) => {
-				if (!focused) {
-					cancelAnchorFrame();
+		() => [props.focusedElement, detailsLayoutKey()] as const,
+		([focused, layoutKey]) => {
+			if (!focused) {
+				cancelAnchorFrame();
 
-					// Keep the spacer from the last anchored layout so a brief
-					// hover-out doesn't shrink the scroll area and jump the
-					// scroll position. Only clear it once the panel content
-					// actually changes and the measurement is stale.
-					if (spacerLayoutKey !== undefined && spacerLayoutKey !== layoutKey) {
-						spacerLayoutKey = undefined;
-						setBottomSpacerHeight(0);
-					}
-					return;
+				// Keep the spacer from the last anchored layout so a brief
+				// hover-out doesn't shrink the scroll area and jump the
+				// scroll position. Only clear it once the panel content
+				// actually changes and the measurement is stale.
+				if (spacerLayoutKey !== undefined && spacerLayoutKey !== layoutKey) {
+					spacerLayoutKey = undefined;
+					setBottomSpacerHeight(0);
 				}
+				return;
+			}
 
-				anchorFocusedElement();
-			},
-		),
+			anchorFocusedElement();
+		},
 	);
 
 	return (

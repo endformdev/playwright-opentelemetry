@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { For, Show, untrack } from "solid-js";
 import {
 	calculateInitialPanelSizes,
 	PLAYER_BIG_SCREEN_SIZE_PERCENT,
@@ -38,12 +39,14 @@ export interface TraceViewerSkeletonProps {
  * the same shapes before the viewer has loaded at all.
  */
 export function TraceViewerSkeleton(props: TraceViewerSkeletonProps) {
-	const settings = props.panels
-		? viewerSettingsFromPanels(props.panels)
-		: createViewerSettings().settings();
-	const showHeader = props.panels?.header ?? true;
-	const showRuler = props.panels?.ruler ?? true;
-	const showDetails = props.panels?.details ?? true;
+	// The skeleton is drawn once, for the panels chosen at page load.
+	const panels = untrack(() => props.panels);
+	const settings = panels
+		? viewerSettingsFromPanels(panels)
+		: untrack(createViewerSettings().settings);
+	const showHeader = panels?.header ?? true;
+	const showRuler = panels?.ruler ?? true;
+	const showDetails = panels?.details ?? true;
 	const spanPanels = (["steps", "browser", "external"] as const).filter(
 		(id) => settings[id],
 	);
@@ -182,11 +185,13 @@ export function ScreenshotSkeleton() {
 function SplitHandle(props: { direction: "horizontal" | "vertical" }) {
 	return (
 		<div
-			class="flex-shrink-0 bg-hairline bg-clip-content"
-			classList={{
-				"w-1 px-[1.5px]": props.direction === "horizontal",
-				"h-1 py-[1.5px]": props.direction === "vertical",
-			}}
+			class={[
+				"flex-shrink-0 bg-hairline bg-clip-content",
+				{
+					"w-1 px-[1.5px]": props.direction === "horizontal",
+					"h-1 py-[1.5px]": props.direction === "vertical",
+				},
+			]}
 		/>
 	);
 }

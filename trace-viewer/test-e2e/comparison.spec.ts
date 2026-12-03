@@ -1,10 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-	type APIRequestContext,
-	expect,
-	type Page,
-	test,
-} from "@playwright/test";
+import { type APIRequestContext, expect, type Page, test } from "./fixtures";
 import {
 	TRACE_API_URL,
 	TraceViewerPage,

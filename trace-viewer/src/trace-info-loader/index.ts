@@ -7,5 +7,6 @@ export {
 	type TraceInfo,
 	type TraceInfoData,
 	type TraceInfoLoaderResult,
+	type TraceLoadState,
 	useTraceInfoLoader,
 } from "./TraceInfoLoader";

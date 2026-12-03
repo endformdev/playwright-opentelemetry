@@ -67,7 +67,6 @@ export function useTraceComparison(
 			const comparison = options.comparison();
 			return comparison?.status === "ready" ? comparison.traceInfo : undefined;
 		},
-		undefined,
 		{ equals: (a, b) => a?.traceData === b?.traceData },
 	);
 	const traceData = useTraceDataLoader(traceInfo);
@@ -78,11 +77,17 @@ export function useTraceComparison(
 			? Number(BigInt(info.testInfo.startTimeUnixNano) / BigInt(1_000_000))
 			: 0;
 	};
-	const screenshots = () => traceInfo()?.screenshots() ?? [];
+	const screenshots = () => {
+		const info = traceInfo();
+		if (!info || info.screenshotsError?.() !== undefined) return [];
+		return info.screenshots();
+	};
 	const pages = createMemo(() => groupScreenshotsByPage(screenshots()));
 
 	// Matching is done once per pair of traces, from when it's first wanted.
-	const wanted = createMemo((was: boolean) => was || options.enabled(), false);
+	const wanted = createMemo(
+		(was?: boolean) => was === true || options.enabled(),
+	);
 	const alignment = createMemo(
 		(): { match: StepMatch; mapping: TimeMapping } | null => {
 			const info = traceInfo();

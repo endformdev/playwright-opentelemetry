@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "./fixtures";
 import { TraceViewerPage } from "./page-objects/trace-viewer-page";
 import {
 	generateTraceId,
@@ -683,6 +683,8 @@ test.describe("with motion", () => {
 						cancelable: true,
 					}),
 				);
+			// Solid applies the zoom at the next microtask, before any frame.
+			await Promise.resolve();
 			const after = measure();
 			const running = document
 				.getAnimations()

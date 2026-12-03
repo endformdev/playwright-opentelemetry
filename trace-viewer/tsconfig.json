@@ -4,8 +4,7 @@
 	"compilerOptions": {
 		"lib": ["DOM", "DOM.Iterable", "ES2022", "WebWorker"],
 		"jsx": "preserve",
-		"jsxImportSource": "solid-js",
-		"types": ["solid-js"],
+		"jsxImportSource": "@solidjs/web",
 		"allowJs": true,
 		"noEmit": true
 	},

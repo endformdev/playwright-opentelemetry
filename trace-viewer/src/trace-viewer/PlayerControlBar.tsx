@@ -7,7 +7,7 @@ import {
 	Pause,
 	Pin,
 	Play,
-} from "lucide-solid";
+} from "./components/icons";
 import { For, Show } from "solid-js";
 import { isErrorSpan, type Span } from "../trace-data-loader/exportToSpans";
 import { getStepTimelineColor } from "./components/stepSpanStyles";
@@ -112,16 +112,18 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 				{navigationButton(-1)}
 				<button
 					type="button"
-					class="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md transition-colors"
-					classList={{
-						"bg-fill-playhead text-gray-950 hover:bg-fill-playhead/90":
-							props.playing,
-						"bg-fill-primary text-ink-inverse hover:bg-fill-primary/90":
-							!props.playing,
-					}}
+					class={[
+						"inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md transition-colors",
+						{
+							"bg-fill-playhead text-gray-950 hover:bg-fill-playhead/90":
+								props.playing,
+							"bg-fill-primary text-ink-inverse hover:bg-fill-primary/90":
+								!props.playing,
+						},
+					]}
 					aria-label={props.playing ? "Pause" : "Play"}
 					title={props.playing ? "Pause (Space)" : "Play (Space)"}
-					onClick={props.onTogglePlayback}
+					onClick={() => props.onTogglePlayback()}
 				>
 					{props.playing ? (
 						<Pause size={14} fill="currentColor" aria-hidden="true" />
@@ -141,28 +143,30 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 					aria-label="Playback speed"
 					title="Playback speed: click to change"
 					data-testid="playback-speed"
-					onClick={props.onCycleSpeed}
+					onClick={() => props.onCycleSpeed()}
 				>
 					{formatPlaybackSpeed(props.playbackSpeed)}
 				</button>
 				<Show when={props.holds !== null}>
 					<button
 						type="button"
-						class="ml-0.5 inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md ring-1 transition-colors"
-						classList={{
-							"bg-fill-playhead text-gray-950 ring-fill-playhead":
-								props.holding,
-							"text-ink ring-hairline-strong hover:ring-fill-neutral":
-								!!props.holds && !props.holding,
-							"text-ink-muted ring-hairline hover:text-ink-secondary hover:ring-hairline-strong":
-								!props.holds,
-						}}
+						class={[
+							"ml-0.5 inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md ring-1 transition-colors",
+							{
+								"bg-fill-playhead text-gray-950 ring-fill-playhead":
+									props.holding,
+								"text-ink ring-hairline-strong hover:ring-fill-neutral":
+									!!props.holds && !props.holding,
+								"text-ink-muted ring-hairline hover:text-ink-secondary hover:ring-hairline-strong":
+									!props.holds,
+							},
+						]}
 						aria-label="Hold on each action"
-						aria-pressed={!!props.holds}
+						aria-pressed={props.holds ? "true" : "false"}
 						title="Hold on each action"
 						data-testid="playback-holds"
 						data-holding={props.holding ? "true" : undefined}
-						onClick={props.onToggleHolds}
+						onClick={() => props.onToggleHolds()}
 					>
 						<MousePointerClick size={14} aria-hidden="true" />
 					</button>
@@ -172,8 +176,10 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 			<Show when={props.stopCount > 0}>
 				<button
 					type="button"
-					class="min-w-10 flex-shrink-0 text-left font-mono text-[11px] tabular-nums text-ink-muted transition-colors"
-					classList={{ "hover:text-ink": !active() }}
+					class={[
+						"min-w-10 flex-shrink-0 text-left font-mono text-[11px] tabular-nums text-ink-muted transition-colors",
+						{ "hover:text-ink": !active() },
+					]}
 					data-testid="step-viewer-position"
 					data-active={active() ? "true" : undefined}
 					title={
@@ -181,7 +187,7 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 							? "Playing through the test"
 							: "Step through the test with ← →"
 					}
-					onClick={props.onActivate}
+					onClick={() => props.onActivate()}
 				>
 					{active() ? (props.stopIndex ?? 0) + 1 : "–"}/{props.stopCount}
 				</button>
@@ -209,36 +215,40 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 					aria-label="Pages"
 					data-testid="step-viewer-pages"
 				>
-					<For each={props.pages}>
+					<For each={props.pages} keyed={(page) => page.pageId}>
 						{(page) => {
-							const pinned = () => props.pinnedPageId === page.pageId;
-							const shown = () => props.shownPageId === page.pageId;
+							const pinned = () => props.pinnedPageId === page().pageId;
+							const shown = () => props.shownPageId === page().pageId;
 							return (
 								<button
 									type="button"
-									class="relative h-8 flex-shrink-0 overflow-hidden rounded bg-surface transition"
-									classList={{
-										"ring-2 ring-fill-playhead": shown(),
-										"opacity-50 ring-1 ring-hairline-strong hover:opacity-100":
-											!shown(),
-									}}
-									aria-label={`Page ${page.number}`}
-									aria-pressed={pinned()}
+									class={[
+										"relative h-8 flex-shrink-0 overflow-hidden rounded bg-surface transition",
+										{
+											"ring-2 ring-fill-playhead": shown(),
+											"opacity-50 ring-1 ring-hairline-strong hover:opacity-100":
+												!shown(),
+										},
+									]}
+									aria-label={`Page ${page().number}`}
+									aria-pressed={pinned() ? "true" : "false"}
 									title={
 										pinned()
-											? `Page ${page.number}, pinned. Click to follow the latest page again.`
-											: `Show page ${page.number}`
+											? `Page ${page().number}, pinned. Click to follow the latest page again.`
+											: `Show page ${page().number}`
 									}
-									onClick={() => props.onPinPage(pinned() ? null : page.pageId)}
+									onClick={() =>
+										props.onPinPage(pinned() ? null : page().pageId)
+									}
 								>
 									<img
-										src={page.screenshot.url}
+										src={page().screenshot.url}
 										alt=""
 										class="block aspect-video h-full object-cover object-top"
-										draggable={false}
+										draggable="false"
 									/>
 									<span class="absolute bottom-0 left-0 rounded-tr bg-gray-900/75 px-1 font-mono text-[9px] leading-[13px] text-white">
-										{page.number}
+										{page().number}
 									</span>
 									<Show when={pinned()}>
 										<span class="absolute top-0.5 right-0.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-fill-playhead text-gray-950">
@@ -255,28 +265,30 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 			<Show when={props.comparisonShown !== null}>
 				<button
 					type="button"
-					class={BUTTON_CLASS}
-					classList={{ "bg-surface-strong text-ink": !!props.comparisonShown }}
+					class={[
+						BUTTON_CLASS,
+						{ "bg-surface-strong text-ink": !!props.comparisonShown },
+					]}
 					aria-label={
 						props.comparisonShown ? "Hide comparison" : "Show comparison"
 					}
 					title={props.comparisonShown ? "Hide comparison" : "Show comparison"}
-					onClick={props.onToggleComparison}
+					onClick={() => props.onToggleComparison()}
 				>
 					<Columns2 size={16} aria-hidden="true" />
 				</button>
 			</Show>
 
-			<Show when={props.action}>
+			<Show when={props.action} keyed>
 				{(action) => {
-					const button = ACTION_BUTTONS[action().id];
+					const button = ACTION_BUTTONS[action.id];
 					return (
 						<button
 							type="button"
 							class={BUTTON_CLASS}
 							aria-label={button.label}
 							title={button.label}
-							onClick={() => action().run()}
+							onClick={() => action.run()}
 						>
 							<button.icon size={16} aria-hidden="true" />
 						</button>

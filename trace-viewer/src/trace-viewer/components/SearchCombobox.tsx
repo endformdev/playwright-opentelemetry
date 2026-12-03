@@ -1,23 +1,22 @@
+import type { JSX } from "@solidjs/web";
 import {
-	Combobox,
-	type ComboboxHighlightChangeDetails,
-	type ComboboxInputValueChangeDetails,
-	type ComboboxOpenChangeDetails,
-	type ComboboxSelectionDetails,
-	useListCollection,
-} from "@ark-ui/solid/combobox";
-import Search from "lucide-solid/icons/search";
-import X from "lucide-solid/icons/x";
-import {
-	createEffect,
+	createMemo,
 	createSignal,
 	For,
-	type JSX,
 	onCleanup,
-	onMount,
+	onSettled,
 	Show,
 } from "solid-js";
-import { Portal } from "solid-js/web";
+import { createListCollection } from "../../headless/collection";
+import {
+	Combobox,
+	type HighlightChangeDetails,
+	type InputValueChangeDetails,
+	type OpenChangeDetails,
+	type SelectionDetails,
+} from "../../headless/combobox";
+import { Portal } from "../../headless/portal";
+import { Search, X } from "./icons";
 import type { SearchMatch } from "../../search";
 
 export interface SearchComboboxProps {
@@ -80,36 +79,26 @@ function formatKeyValue(key: string, value: string): string {
 }
 
 export function SearchCombobox(props: SearchComboboxProps) {
-	// Debounce logic - keep local value for responsive typing
-	const [localValue, setLocalValue] = createSignal(props.query);
-	const [isOpen, setIsOpen] = createSignal(false);
+	// Typed text shows at once and searches after a pause; a query changed
+	// from outside (cleared, say) replaces it.
+	const [localValue, setLocalValue] = createSignal(() => props.query);
+	// Open while there is text (to show results or "No results found"), but
+	// it can be closed by hand.
+	const [isOpen, setIsOpen] = createSignal(() => localValue().length > 0);
 	const [isFocused, setIsFocused] = createSignal(false);
 	let debounceTimeout: number | undefined;
 	let inputRef: HTMLInputElement | undefined;
 
-	// Sync external query changes (e.g., when cleared externally)
-	createEffect(() => setLocalValue(props.query));
+	// The first results, as combobox items
+	const collection = createMemo(() =>
+		createListCollection<SearchMatch>({
+			items: props.results.slice(0, MAX_RESULTS),
+			itemToString: (item) => formatKeyValue(item.key, item.value),
+			itemToValue: (item) => `${item.spanId}-${item.key}`,
+		}),
+	);
 
-	// Auto-open when there's text (to show results or "No results found"), but allow manual close
-	createEffect(() => {
-		if (localValue().length > 0) {
-			setIsOpen(true);
-		} else {
-			setIsOpen(false);
-		}
-	});
-
-	// Collection for combobox items
-	const { collection, set } = useListCollection<SearchMatch>({
-		initialItems: [],
-		itemToString: (item) => formatKeyValue(item.key, item.value),
-		itemToValue: (item) => `${item.spanId}-${item.key}`,
-	});
-
-	// Update collection when results change (limited to MAX_RESULTS)
-	createEffect(() => set(props.results.slice(0, MAX_RESULTS)));
-
-	const handleInputChange = (details: ComboboxInputValueChangeDetails) => {
+	const handleInputChange = (details: InputValueChangeDetails) => {
 		if (details.reason === "input-change") {
 			setLocalValue(details.inputValue);
 
@@ -120,7 +109,7 @@ export function SearchCombobox(props: SearchComboboxProps) {
 		}
 	};
 
-	const handleOpenChange = (details: ComboboxOpenChangeDetails) => {
+	const handleOpenChange = (details: OpenChangeDetails) => {
 		// Clicking back into a search that has text shows its results again.
 		if (details.open) {
 			if (localValue().length > 0) setIsOpen(true);
@@ -133,7 +122,7 @@ export function SearchCombobox(props: SearchComboboxProps) {
 
 	// onSelect fires for every pick, including the same result again after
 	// the selection moved elsewhere; onValueChange would skip that.
-	const handleSelect = (details: ComboboxSelectionDetails) => {
+	const handleSelect = (details: SelectionDetails) => {
 		const selectedItem = details.itemValue
 			? collection().find(details.itemValue)
 			: null;
@@ -151,7 +140,7 @@ export function SearchCombobox(props: SearchComboboxProps) {
 	};
 
 	const handleHighlightChange = (
-		details: ComboboxHighlightChangeDetails<SearchMatch>,
+		details: HighlightChangeDetails<SearchMatch>,
 	) => {
 		props.onResultHover?.(details.highlightedItem?.spanId ?? null);
 	};
@@ -165,7 +154,7 @@ export function SearchCombobox(props: SearchComboboxProps) {
 	};
 
 	// Global keyboard shortcut for "/" to focus search
-	onMount(() => {
+	onSettled(() => {
 		const handleKeyDown = (e: KeyboardEvent) => {
 			// Only trigger if "/" is pressed and we're not already in an input/textarea
 			if (
@@ -180,7 +169,7 @@ export function SearchCombobox(props: SearchComboboxProps) {
 		};
 
 		document.addEventListener("keydown", handleKeyDown);
-		onCleanup(() => document.removeEventListener("keydown", handleKeyDown));
+		return () => document.removeEventListener("keydown", handleKeyDown);
 	});
 
 	onCleanup(() => {
@@ -240,43 +229,45 @@ export function SearchCombobox(props: SearchComboboxProps) {
 
 			<Portal>
 				<Combobox.Positioner>
-					<Combobox.Content class="mt-1 bg-surface border border-hairline-strong rounded-lg shadow-lg max-h-96 overflow-y-auto z-50">
-						<Show
-							when={collection().items.length > 0}
-							fallback={
-								<Show when={localValue()}>
-									<div class="px-4 py-3 text-sm text-ink-muted">
-										No results found
+					<Combobox.Content class="mt-1 bg-surface border border-hairline-strong rounded-lg shadow-lg z-50 outline-none">
+						<Combobox.List class="max-h-96 overflow-y-auto">
+							<Show
+								when={collection().items.length > 0}
+								fallback={
+									<Show when={localValue()}>
+										<div class="px-4 py-3 text-sm text-ink-muted">
+											No results found
+										</div>
+									</Show>
+								}
+							>
+								<For each={collection().items}>
+									{(item) => (
+										<Combobox.Item
+											item={item}
+											class="w-full text-left px-4 py-2 border-b border-hairline-subtle last:border-b-0
+                           data-highlighted:bg-surface-strong cursor-pointer"
+										>
+											<Combobox.ItemText class="text-sm font-mono">
+												{highlightMatches(
+													formatKeyValue(item.key, item.value),
+													item.ranges,
+												)}
+											</Combobox.ItemText>
+											<div class="text-xs text-ink-muted mt-0.5 truncate">
+												{item.spanTitle}
+											</div>
+										</Combobox.Item>
+									)}
+								</For>
+
+								<Show when={props.results.length > MAX_RESULTS}>
+									<div class="px-4 py-2 text-xs text-ink-muted bg-surface-subtle border-t border-hairline">
+										Showing {MAX_RESULTS} of {props.results.length} results
 									</div>
 								</Show>
-							}
-						>
-							<For each={collection().items}>
-								{(item) => (
-									<Combobox.Item
-										item={item}
-										class="w-full text-left px-4 py-2 border-b border-hairline-subtle last:border-b-0
-                           data-[highlighted]:bg-surface-strong cursor-pointer"
-									>
-										<Combobox.ItemText class="text-sm font-mono">
-											{highlightMatches(
-												formatKeyValue(item.key, item.value),
-												item.ranges,
-											)}
-										</Combobox.ItemText>
-										<div class="text-xs text-ink-muted mt-0.5 truncate">
-											{item.spanTitle}
-										</div>
-									</Combobox.Item>
-								)}
-							</For>
-
-							<Show when={props.results.length > MAX_RESULTS}>
-								<div class="px-4 py-2 text-xs text-ink-muted bg-surface-subtle border-t border-hairline">
-									Showing {MAX_RESULTS} of {props.results.length} results
-								</div>
 							</Show>
-						</Show>
+						</Combobox.List>
 					</Combobox.Content>
 				</Combobox.Positioner>
 			</Portal>

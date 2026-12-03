@@ -91,7 +91,7 @@ export function ScreenshotWithActions(props: {
 				data-screenshot-timestamp={props.screenshot.timestamp}
 				data-page-id={props.screenshot.pageId}
 				class="h-full w-full select-none object-contain drop-shadow-md"
-				draggable={false}
+				draggable="false"
 				onLoad={(event) => {
 					const image = event.currentTarget;
 					setLoaded({

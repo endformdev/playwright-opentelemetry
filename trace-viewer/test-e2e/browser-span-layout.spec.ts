@@ -2,7 +2,7 @@ import {
 	PLAYWRIGHT_SOURCE_HEADER,
 	PLAYWRIGHT_SOURCE_REPORTER,
 } from "@playwright-opentelemetry/trace-api";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import {
 	TRACE_API_URL,
 	TraceViewerPage,

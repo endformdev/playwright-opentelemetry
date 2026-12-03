@@ -1,4 +1,5 @@
-import { createSignal, For, type JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createSignal, For, untrack } from "solid-js";
 
 export interface PanelConfig {
 	/** Unique identifier for the panel */
@@ -37,7 +38,8 @@ export function MultiResizablePanel(props: MultiResizablePanelProps) {
 		return sizes;
 	};
 
-	const [panelSizes, setPanelSizes] = createSignal(initialSizes());
+	// The panels are fixed for as long as this is mounted.
+	const [panelSizes, setPanelSizes] = createSignal(untrack(initialSizes));
 	const [draggingIndex, setDraggingIndex] = createSignal<number | null>(null);
 
 	let containerRef: HTMLDivElement | undefined;
@@ -151,13 +153,13 @@ export function MultiResizablePanel(props: MultiResizablePanelProps) {
 								role="separator"
 								aria-orientation={isHorizontal() ? "vertical" : "horizontal"}
 								aria-valuenow={Math.round(panelSizes()[panel.id])}
-								tabIndex={0}
+								tabindex={0}
 								class={`
 									${isHorizontal() ? "w-1 cursor-col-resize px-[1.5px]" : "h-1 cursor-row-resize py-[1.5px]"}
 									${draggingIndex() === index() ? "bg-fill-primary" : "bg-hairline hover:bg-fill-neutral"}
 									flex-shrink-0 bg-clip-content transition-colors
 								`}
-								onMouseDown={handleMouseDown(index())}
+								onMouseDown={(e) => handleMouseDown(index())(e)}
 							/>
 						)}
 					</>

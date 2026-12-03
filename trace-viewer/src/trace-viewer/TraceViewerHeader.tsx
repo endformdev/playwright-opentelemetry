@@ -4,9 +4,9 @@ import {
 	Minus,
 	Timer,
 	TriangleAlert,
-} from "lucide-solid";
+} from "./components/icons";
 import { type Accessor, Show } from "solid-js";
-import { Dynamic } from "solid-js/web";
+import { Dynamic } from "@solidjs/web";
 import type { Span } from "../trace-data-loader/exportToSpans";
 import type { TestInfo, TestStatus } from "../trace-info-loader";
 import { ErrorSpansDropdown } from "./components/ErrorSpansDropdown";
@@ -31,19 +31,18 @@ export interface TraceViewerHeaderProps {
 }
 
 export function TraceViewerHeader(props: TraceViewerHeaderProps) {
-	const { testInfo } = props;
 	const search = useSearch();
 
 	const duration = () => {
-		const startNano = BigInt(testInfo.startTimeUnixNano);
-		const endNano = BigInt(testInfo.endTimeUnixNano);
+		const startNano = BigInt(props.testInfo.startTimeUnixNano);
+		const endNano = BigInt(props.testInfo.endTimeUnixNano);
 		const durationMs = Number((endNano - startNano) / BigInt(1_000_000));
 		return durationMs;
 	};
 
 	// Get test start time as a Date
 	const testStartTime = () => {
-		const startNano = BigInt(testInfo.startTimeUnixNano);
+		const startNano = BigInt(props.testInfo.startTimeUnixNano);
 		const startMs = Number(startNano / BigInt(1_000_000));
 		return new Date(startMs);
 	};
@@ -79,17 +78,17 @@ export function TraceViewerHeader(props: TraceViewerHeaderProps) {
 			data-testid="trace-viewer-header"
 		>
 			<div class="flex items-center gap-4">
-				<StatusPill status={testInfo.status} />
+				<StatusPill status={props.testInfo.status} />
 
 				{/* Test Name and Info */}
 				<div class="flex-1 min-w-0">
 					<div class="flex items-baseline gap-2">
-						{testInfo.describes.length > 0 && (
+						{props.testInfo.describes.length > 0 && (
 							<span
 								class="text-ink-muted text-sm truncate"
 								data-testid="test-describes"
 							>
-								{testInfo.describes.join(" › ")}{" "}
+								{props.testInfo.describes.join(" › ")}{" "}
 								<span class="text-ink-muted">›</span>
 							</span>
 						)}
@@ -97,12 +96,12 @@ export function TraceViewerHeader(props: TraceViewerHeaderProps) {
 							class="font-semibold text-ink truncate"
 							data-testid="test-name"
 						>
-							{testInfo.name}
+							{props.testInfo.name}
 						</span>
 					</div>
 					<div class="flex items-center gap-3 text-xs text-ink-muted">
 						<span class="font-mono truncate" data-testid="test-file-location">
-							{testInfo.file}:{testInfo.line}
+							{props.testInfo.file}:{props.testInfo.line}
 						</span>
 						<span class="text-hairline-strong">|</span>
 						<span class="font-mono">{duration()}ms</span>

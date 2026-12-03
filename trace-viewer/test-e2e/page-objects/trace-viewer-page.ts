@@ -288,12 +288,8 @@ export class SearchComponent {
 		this.input = page.getByPlaceholder("Search spans...");
 		this.keyboardHint = page.locator("kbd").filter({ hasText: "/" });
 		this.clearButton = page.getByRole("button", { name: "Clear search" });
-		this.dropdown = page.locator(
-			'[data-scope="combobox"][data-part="content"]',
-		);
-		this.resultItems = page.locator(
-			'[data-scope="combobox"][data-part="item"]',
-		);
+		this.dropdown = page.locator("[data-combobox-content]");
+		this.resultItems = page.locator("[data-combobox-item]");
 	}
 }
 
