@@ -176,16 +176,12 @@ export function HoverProvider(props: HoverProviderProps) {
 
 	const enterSearchOverride = () => {
 		// Only valid when currently locked
-		if (mode() === "locked") {
-			setMode("search-override");
-		}
+		setMode((current) => (current === "locked" ? "search-override" : current));
 	};
 
 	const exitSearchOverride = () => {
 		// Return to locked mode
-		if (mode() === "search-override") {
-			setMode("locked");
-		}
+		setMode((current) => (current === "search-override" ? "locked" : current));
 	};
 
 	const value: HoverContextValue = {

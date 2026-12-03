@@ -104,7 +104,7 @@ export function usePlayback(options: PlaybackOptions): Playback {
 
 	const play = () => {
 		const endMs = options.endMs();
-		if (endMs <= 0) return;
+		if (!options.enabled() || endMs <= 0) return;
 		const startMs = getPlaybackStartMs(lockedTimeMs(), viewport(), endMs);
 		if (!isWherePlaybackLeftIt() || startMs !== position.timeMs) {
 			position = startPlayback(startMs, options.holds());
@@ -122,9 +122,9 @@ export function usePlayback(options: PlaybackOptions): Playback {
 
 	// Anything else taking or releasing the lock pauses playback.
 	createEffect(
-		() => playing() && (!options.enabled() || lockSource() !== "playback"),
+		() => !options.enabled() || lockSource() !== "playback",
 		(interrupted) => {
-			if (interrupted) pause();
+			if (interrupted && frame !== undefined) pause();
 		},
 	);
 

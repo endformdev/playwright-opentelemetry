@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createTraceLoadRequestSignal,
@@ -246,6 +247,7 @@ describe("comparison trace source", () => {
 
 		const [request, setRequest] = createTraceLoadRequestSignal();
 		setRequest(parseTraceSourceInput("https://c.example.com/api", null), "ui");
+		flush();
 
 		expect(request()?.comparison).toBeNull();
 		expect(request()?.highlights).toEqual([]);
@@ -275,6 +277,7 @@ describe("trace load message", () => {
 
 		const [request] = createTraceLoadRequestSignal();
 		postMessage({ type: "trace-viewer:load", search: `?${nextTrace}` }, parent);
+		flush();
 
 		expect(request()).toEqual({
 			origin: "message",
@@ -314,6 +317,7 @@ describe("trace load message", () => {
 			},
 			parent,
 		);
+		flush();
 
 		expect(request()?.source).toMatchObject({
 			url: "https://c.example.com/api",
@@ -328,6 +332,7 @@ describe("trace load message", () => {
 
 		const [request] = createTraceLoadRequestSignal();
 		postMessage({ type: "trace-viewer:load", search: nextTrace }, {});
+		flush();
 
 		expect(request()?.source).toMatchObject({
 			url: "https://a.example.com/api",
@@ -342,6 +347,7 @@ describe("trace load message", () => {
 
 		const [request] = createTraceLoadRequestSignal();
 		postMessage({ type: "trace-viewer:load", search: "view=full" }, parent);
+		flush();
 
 		expect(request()?.source).toMatchObject({
 			url: "https://a.example.com/api",

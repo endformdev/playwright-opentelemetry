@@ -215,10 +215,10 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 					aria-label="Pages"
 					data-testid="step-viewer-pages"
 				>
-					<For each={props.pages}>
+					<For each={props.pages} keyed={(page) => page.pageId}>
 						{(page) => {
-							const pinned = () => props.pinnedPageId === page.pageId;
-							const shown = () => props.shownPageId === page.pageId;
+							const pinned = () => props.pinnedPageId === page().pageId;
+							const shown = () => props.shownPageId === page().pageId;
 							return (
 								<button
 									type="button"
@@ -230,23 +230,25 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 												!shown(),
 										},
 									]}
-									aria-label={`Page ${page.number}`}
+									aria-label={`Page ${page().number}`}
 									aria-pressed={pinned() ? "true" : "false"}
 									title={
 										pinned()
-											? `Page ${page.number}, pinned. Click to follow the latest page again.`
-											: `Show page ${page.number}`
+											? `Page ${page().number}, pinned. Click to follow the latest page again.`
+											: `Show page ${page().number}`
 									}
-									onClick={() => props.onPinPage(pinned() ? null : page.pageId)}
+									onClick={() =>
+										props.onPinPage(pinned() ? null : page().pageId)
+									}
 								>
 									<img
-										src={page.screenshot.url}
+										src={page().screenshot.url}
 										alt=""
 										class="block aspect-video h-full object-cover object-top"
 										draggable="false"
 									/>
 									<span class="absolute bottom-0 left-0 rounded-tr bg-gray-900/75 px-1 font-mono text-[9px] leading-[13px] text-white">
-										{page.number}
+										{page().number}
 									</span>
 									<Show when={pinned()}>
 										<span class="absolute top-0.5 right-0.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-fill-playhead text-gray-950">

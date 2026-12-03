@@ -71,6 +71,7 @@ export function useField(props?: MaybeAccessor<UseFieldProps>) {
 	// Field wiring is decided once, at mount.
 	const ids = untrack(() => ({
 		id: fieldProps.id,
+		root: fieldProps.ids?.root,
 		control: fieldProps.ids?.control,
 		errorText: fieldProps.ids?.errorText,
 		helperText: fieldProps.ids?.helperText,
@@ -80,7 +81,7 @@ export function useField(props?: MaybeAccessor<UseFieldProps>) {
 	const [rootRef, setRootRef] = createSignal<HTMLDivElement | undefined>(
 		undefined,
 	);
-	const rootId = ids.control ?? `field::${id}`;
+	const rootId = ids.root ?? `field::${id}`;
 	const errorTextId = ids.errorText ?? `field::${id}::error-text`;
 	const helperTextId = ids.helperText ?? `field::${id}::helper-text`;
 	const labelId = ids.label ?? `field::${id}::label`;
@@ -235,7 +236,7 @@ function Input(props: FieldInputProps) {
 function HelperText(props: FieldHelperTextProps) {
 	const field = useFieldContext();
 	const mergedProps = createMemo(() =>
-		mergeProps(() => field().getHelperTextProps(), omit(props, "children")),
+		mergeProps(() => field?.().getHelperTextProps(), omit(props, "children")),
 	);
 
 	return <poly.span {...mergedProps()}>{props.children}</poly.span>;
@@ -244,7 +245,7 @@ function HelperText(props: FieldHelperTextProps) {
 function ErrorText(props: FieldErrorTextProps) {
 	const field = useFieldContext();
 	const mergedProps = createMemo(() =>
-		mergeProps(() => field().getErrorTextProps(), omit(props, "children")),
+		mergeProps(() => field?.().getErrorTextProps(), omit(props, "children")),
 	);
 
 	return (

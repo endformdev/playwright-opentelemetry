@@ -150,10 +150,25 @@ export function useStepViewer(options: StepViewerOptions): StepViewer {
 		options.screenshots();
 		return { pending: true, screenshot: prev?.screenshot ?? null };
 	});
+	// Once, and unless a click or key has already chosen where to be.
+	let opened = false;
+	const openOnFirstContentful = (frame: ScreenshotInfo | null) => {
+		if (opened) return;
+		opened = true;
+		untrack(() => {
+			if (!frame || !options.enabled() || mode() !== "hover") return;
+			const timeMs = Math.max(0, frame.timestamp - options.testStartTimeMs());
+			const step = getStepSegmentAtTime(segments().steps, timeMs);
+			if (step) goToStop(step.stopIndex, timeMs);
+			else lock(timeMs, null, "ruler");
+		});
+	};
 	createEffect(options.screenshots, (screenshots) => {
 		let current = true;
 		const settle = (screenshot: ScreenshotInfo | null) => {
-			if (current) setFirstContentful({ pending: false, screenshot });
+			if (!current) return;
+			setFirstContentful({ pending: false, screenshot });
+			if (untrack(options.loaded)) openOnFirstContentful(screenshot);
 		};
 		findFirstContentfulScreenshot(screenshots).then(settle, () => settle(null));
 		return () => {
@@ -226,23 +241,10 @@ export function useStepViewer(options: StepViewerOptions): StepViewer {
 		}
 	};
 
-	// Once, and unless a click or key has already chosen where to be.
-	let opened = false;
-	createEffect(
-		() => options.loaded() && !firstContentfulPending(),
-		(ready) => {
-			if (opened || !ready) return;
-			opened = true;
-			untrack(() => {
-				const frame = firstContentfulScreenshot();
-				if (!frame || !options.enabled() || mode() !== "hover") return;
-				const timeMs = Math.max(0, frame.timestamp - options.testStartTimeMs());
-				const step = getStepSegmentAtTime(segments().steps, timeMs);
-				if (step) goToStop(step.stopIndex, timeMs);
-				else lock(timeMs, null, "ruler");
-			});
-		},
-	);
+	createEffect(options.loaded, (loaded) => {
+		if (!loaded || opened || untrack(firstContentfulPending)) return;
+		openOnFirstContentful(untrack(firstContentfulScreenshot));
+	});
 
 	// Stepping moves on from the step the counter shows.
 	const navigate = (direction: -1 | 1) => {

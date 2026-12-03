@@ -38,6 +38,9 @@ export default function App() {
 			return { status: "failed", label };
 		}
 		const info = comparisonLoader.traceInfo();
+		if (info?.screenshotsError?.() !== undefined) {
+			return { status: "failed", label };
+		}
 		return info
 			? { status: "ready", label, traceInfo: info }
 			: { status: "loading", label };

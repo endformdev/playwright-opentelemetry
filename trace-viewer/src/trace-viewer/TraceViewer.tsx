@@ -410,7 +410,11 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 			return null;
 		}
 		const info = comparison.traceInfo();
-		const ready = comparison.ready() && !!info && !info.screenshotsLoading();
+		const failed =
+			viewerComparison.status === "failed" ||
+			info?.screenshotsError?.() !== undefined;
+		const ready =
+			!failed && comparison.ready() && !!info && !info.screenshotsLoading();
 		const shownPageId = stepViewer.screenshot()?.pageId;
 		const shownPage =
 			stepViewer.pages().find((page) => page.pageId === shownPageId) ?? null;
@@ -422,22 +426,21 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 				: (stepViewer.stops()[frameIndex]?.stepId ?? null);
 		return {
 			label: viewerComparison.label,
-			status:
-				viewerComparison.status === "failed"
-					? "failed"
-					: ready
-						? "ready"
-						: "loading",
+			status: failed ? "failed" : ready ? "ready" : "loading",
 			testStatus: info?.testInfo.status ?? null,
-			frame: comparison.frame(stepViewer.shownTimeMs(), shownPage),
-			actions: info?.actions() ?? [],
+			frame: failed
+				? { timeMs: null, atMs: null, screenshot: null }
+				: comparison.frame(stepViewer.shownTimeMs(), shownPage),
+			actions: failed ? [] : (info?.actions() ?? []),
 			noScreenshots: ready && info.screenshots().length === 0,
 			note: ready ? comparison.note(frameStepId) : null,
 		};
 	};
 	/** The toggle is there once the comparison has loaded, where it can show */
 	const comparisonShown = () =>
-		props.comparison?.status === "ready" && comparisonHasRoom()
+		props.comparison?.status === "ready" &&
+		props.comparison.traceInfo.screenshotsError?.() === undefined &&
+		comparisonHasRoom()
 			? comparisonToggledOn()
 			: null;
 

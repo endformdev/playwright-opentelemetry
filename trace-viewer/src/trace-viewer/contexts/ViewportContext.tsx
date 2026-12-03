@@ -47,11 +47,6 @@ export interface ViewportTransition {
 	clock: Animation;
 }
 
-export interface SelectionState {
-	startPosition: number;
-	currentPosition: number;
-}
-
 export type ViewportUpdate =
 	| TimelineViewport
 	| ((shown: TimelineViewport) => TimelineViewport);
@@ -100,12 +95,6 @@ export interface ViewportContextValue {
 	zoom: (focalPosition: number, zoomDelta: number) => void;
 	zoomToRange: (startMs: number, endMs: number) => void;
 	reset: () => void;
-
-	// Selection (for zoom-drag)
-	selectionState: Accessor<SelectionState | null>;
-	startSelection: (position: number) => void;
-	updateSelection: (position: number) => void;
-	endSelection: () => SelectionState | null; // returns final state before clearing
 }
 
 const ViewportContext = createContext<ViewportContextValue>();
@@ -130,9 +119,6 @@ export function ViewportProvider(props: ViewportProviderProps) {
 		targetViewport = next;
 		setViewportSignal(next);
 	};
-
-	const [selectionState, setSelectionState] =
-		createSignal<SelectionState | null>(null);
 
 	const [transition, setTransitionSignal] =
 		createSignal<ViewportTransition | null>(null);
@@ -238,26 +224,6 @@ export function ViewportProvider(props: ViewportProviderProps) {
 		setViewport((v) => resetViewport(v));
 	};
 
-	const startSelection = (position: number) => {
-		setSelectionState({ startPosition: position, currentPosition: position });
-	};
-
-	const updateSelection = (position: number) => {
-		setSelectionState((prev) => {
-			if (!prev) return null;
-			return {
-				startPosition: prev.startPosition,
-				currentPosition: position,
-			};
-		});
-	};
-
-	const endSelection = (): SelectionState | null => {
-		const current = selectionState();
-		setSelectionState(null);
-		return current;
-	};
-
 	const value: ViewportContextValue = {
 		viewport,
 		durationMs: props.durationMs,
@@ -272,10 +238,6 @@ export function ViewportProvider(props: ViewportProviderProps) {
 		zoom,
 		zoomToRange: zoomTo,
 		reset,
-		selectionState,
-		startSelection,
-		updateSelection,
-		endSelection,
 	};
 
 	return <ViewportContext value={value}>{props.children}</ViewportContext>;

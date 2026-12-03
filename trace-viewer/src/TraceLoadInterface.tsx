@@ -155,11 +155,9 @@ export function TraceLoadInterface(props: TraceLoadInterfaceProps) {
 					<Field.HelperText class="mt-2 block text-sm text-ink-muted">
 						Enter a trace API URL, or a URL ending in .zip.
 					</Field.HelperText>
-					<Show when={apiError()}>
-						<Field.ErrorText class="mt-2 block text-sm text-ink-danger">
-							{apiError()}
-						</Field.ErrorText>
-					</Show>
+					<Field.ErrorText class="mt-2 block text-sm text-ink-danger">
+						{apiError()}
+					</Field.ErrorText>
 				</Field.Root>
 
 				<div class="text-ink-muted">or</div>

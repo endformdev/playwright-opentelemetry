@@ -1,12 +1,4 @@
-import {
-	createEffect,
-	createMemo,
-	createSignal,
-	For,
-	onSettled,
-	Show,
-	untrack,
-} from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ScreenshotInfo } from "../trace-info-loader";
 import { useViewportContext } from "./contexts/ViewportContext";
 import { RulerFilmstrip } from "./RulerFilmstrip";
@@ -123,7 +115,6 @@ export function TimelineRuler(props: TimelineRulerProps) {
 	const { motionTransition } = useViewportContext();
 	let plotRef: HTMLDivElement | undefined;
 
-	const [ticks, setTicks] = createSignal<TimelineTick[]>([]);
 	// Kept here too, as writes reach readers only at the next flush: handlers
 	// running in one task see each other's changes.
 	let currentDrag: RulerDragState | null = null;
@@ -142,19 +133,34 @@ export function TimelineRuler(props: TimelineRulerProps) {
 	} | null>(null);
 
 	const [plotWidthPx, setPlotWidthPx] = createSignal(0);
-	const updateTicks = (durationMs: number) => {
-		const width = plotRef?.getBoundingClientRect().width ?? 0;
-		setPlotWidthPx(width);
-		if (width > 0) setTicks(calculateTimelineScale(durationMs, width).ticks);
-	};
 	onSettled(() => {
 		if (!plotRef) return;
-		const resizeObserver = new ResizeObserver(() =>
-			updateTicks(untrack(() => props.durationMs)),
-		);
+		const measure = () => {
+			setPlotWidthPx(plotRef?.getBoundingClientRect().width ?? 0);
+		};
+		measure();
+		const resizeObserver = new ResizeObserver(measure);
 		resizeObserver.observe(plotRef);
 		return () => resizeObserver.disconnect();
 	});
+
+	const ticks = createMemo(
+		(): TimelineTick[] => {
+			const width = plotWidthPx();
+			if (width <= 0) return [];
+			return calculateTimelineScale(props.durationMs, width).ticks;
+		},
+		{
+			equals: (prev, next) =>
+				prev.length === next.length &&
+				prev.every(
+					(tick, i) =>
+						tick.timeMs === next[i]?.timeMs &&
+						tick.position === next[i]?.position &&
+						tick.label === next[i]?.label,
+				),
+		},
+	);
 
 	// Labels are measured in the page's font, again once its web fonts load.
 	const [fontsVersion, setFontsVersion] = createSignal(0);
@@ -179,7 +185,6 @@ export function TimelineRuler(props: TimelineRulerProps) {
 		return (label: string) =>
 			Math.ceil(context.measureText(label).width) + LABEL_PADDING_PX;
 	});
-	createEffect(() => props.durationMs, updateTicks);
 
 	const toPercent = (timeMs: number) =>
 		timeToTotalPosition(timeMs, props.viewport) * 100;
@@ -559,11 +564,11 @@ export function TimelineRuler(props: TimelineRulerProps) {
 
 					{/* Time ticks, with the zoom window over them when zoomed */}
 					<div class="absolute inset-x-0 top-6 bottom-0">
-						<For each={ticks()}>
+						<For each={ticks()} keyed={(tick) => tick.timeMs}>
 							{(tick, index) => (
 								<div
 									class="pointer-events-none absolute inset-y-0 flex items-center"
-									style={{ left: `${tick.position * 100}%` }}
+									style={{ left: `${tick().position * 100}%` }}
 								>
 									<div class="h-3 w-px bg-hairline-strong" />
 									<span
@@ -576,7 +581,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 											right: index() === ticks().length - 1 ? "1px" : undefined,
 										}}
 									>
-										{tick.label}
+										{tick().label}
 									</span>
 								</div>
 							)}

@@ -1,11 +1,6 @@
 import * as presence from "@zag-js/presence";
 import { normalizeProps, useMachine } from "@zag-js/solid";
-import {
-	type Accessor,
-	createEffect,
-	createMemo,
-	createSignal,
-} from "solid-js";
+import { type Accessor, createMemo } from "solid-js";
 import { createContext } from "./create-context";
 import { createSplitProps } from "./create-split-props";
 import { runIfFn } from "./run-if-fn";
@@ -36,20 +31,13 @@ export type UsePresenceReturn = Accessor<PresenceState>;
 export function usePresence(
 	props: MaybeAccessor<UsePresenceProps>,
 ): UsePresenceReturn {
-	const [wasEverPresent, setWasEverPresent] = createSignal(false);
-
 	const strategy = createMemo(() => splitRenderStrategyProps(runIfFn(props)));
 
 	const service = useMachine(presence.machine, props);
 	const api = createMemo(() => presence.connect(service, normalizeProps));
 
-	createEffect(
-		() => api().present,
-		(present) => {
-			if (present) {
-				setWasEverPresent(true);
-			}
-		},
+	const wasEverPresent = createMemo(
+		(was?: boolean) => was === true || api().present,
 	);
 
 	const setNode = (node: Element | null) => {

@@ -117,7 +117,7 @@ export function SpanDetails(props: SpanDetailsProps) {
 				data-testid="span-details-header"
 			>
 				<Show when={props.icon}>
-					<span class="mt-0.5 flex-shrink-0">{props.icon}</span>
+					{(icon) => <span class="mt-0.5 flex-shrink-0">{icon()}</span>}
 				</Show>
 				<span class="block min-w-0 flex-1">
 					<span

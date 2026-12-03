@@ -21,9 +21,11 @@ export type { TraceAction, TraceSlot };
 export interface TraceInfo {
 	testInfo: TestInfo;
 	traceData: OtlpExport;
-	/** Empty while they load; throws if they failed to */
+	/** Empty while they load or if loading failed (see screenshotsError) */
 	screenshots: Accessor<ScreenshotInfo[]>;
 	screenshotsLoading: Accessor<boolean>;
+	/** Error from loading screenshots, if that failed */
+	screenshotsError?: Accessor<unknown>;
 	/**
 	 * Where the test's actions landed on its pages, for highlighting on the
 	 * screenshots. Empty while loading and for traces without any.
@@ -159,10 +161,13 @@ export function useTraceInfoLoader(
 
 	const loadedScreenshots = (): ScreenshotInfo[] => {
 		const current = screenshots();
-		if (current.status === "failed") throw current.error;
 		return current.status === "ready" ? current.value : [];
 	};
 	const screenshotsLoading = () => screenshots().status === "loading";
+	const screenshotsError = () => {
+		const current = screenshots();
+		return current.status === "failed" ? current.error : undefined;
+	};
 
 	const traceInfo = createMemo((): TraceInfo | undefined => {
 		const data = readyData();
@@ -172,6 +177,7 @@ export function useTraceInfoLoader(
 			traceData: data.traceData,
 			screenshots: loadedScreenshots,
 			screenshotsLoading,
+			screenshotsError,
 			actions,
 		};
 	});
