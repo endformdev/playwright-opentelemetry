@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { For, Show } from "solid-js";
 import type { SpanEvent } from "../../trace-data-loader/exportToSpans";
 import { formatStepTitle } from "../../trace-data-loader/stepTitle";
 import { useViewportContext } from "../contexts/ViewportContext";
@@ -154,14 +155,16 @@ export function SpanBar(props: SpanBarProps) {
 			data-span-row={props.row}
 			data-span-error={props.isError ? "true" : undefined}
 			data-span-focused={props.isFocused ? "true" : undefined}
-			class="absolute rounded-xs border-r border-surface-subtle text-xs flex items-center gap-1.5 text-white truncate cursor-pointer hover:brightness-110 select-none"
-			classList={{
-				"ring-2 ring-brand-yellow ring-offset-1 ring-offset-surface-subtle":
-					shouldHighlight() && !props.isFocused,
-				"z-10 ring-2 ring-fill-primary ring-offset-2 ring-offset-surface shadow-md":
-					props.isFocused,
-				"px-2": geometry().shouldShowContent,
-			}}
+			class={[
+				"absolute rounded-xs border-r border-surface-subtle text-xs flex items-center gap-1.5 text-white truncate cursor-pointer hover:brightness-110 select-none",
+				{
+					"ring-2 ring-brand-yellow ring-offset-1 ring-offset-surface-subtle":
+						shouldHighlight() && !props.isFocused,
+					"z-10 ring-2 ring-fill-primary ring-offset-2 ring-offset-surface shadow-md":
+						props.isFocused,
+					"px-2": geometry().shouldShowContent,
+				},
+			]}
 			style={{
 				left: `${geometry().leftPercent}%`,
 				width: `${geometry().widthPercent}%`,
@@ -183,15 +186,17 @@ export function SpanBar(props: SpanBarProps) {
 						data-span-event-error={
 							getSpanEventSeverity(event) === "error" ? "true" : undefined
 						}
-						class="absolute top-1 bottom-1 w-2 rounded-full border pointer-events-auto shadow-sm"
-						classList={{
-							"bg-red-200/95 border-red-700/70":
-								getSpanEventSeverity(event) === "error",
-							"bg-amber-200/95 border-amber-700/70":
-								getSpanEventSeverity(event) === "warning",
-							"bg-white/75 border-black/20":
-								getSpanEventSeverity(event) === "default",
-						}}
+						class={[
+							"absolute top-1 bottom-1 w-2 rounded-full border pointer-events-auto shadow-sm",
+							{
+								"bg-red-200/95 border-red-700/70":
+									getSpanEventSeverity(event) === "error",
+								"bg-amber-200/95 border-amber-700/70":
+									getSpanEventSeverity(event) === "warning",
+								"bg-white/75 border-black/20":
+									getSpanEventSeverity(event) === "default",
+							},
+						]}
 						style={{
 							left: `${eventLeftPercent(event)}%`,
 							"margin-left": "-4px",

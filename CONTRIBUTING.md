@@ -22,7 +22,7 @@ pnpm install
 This is a pnpm workspace with three published packages:
 
 - `reporter/` — the `playwright-opentelemetry` package (reporter + fixture)
-- `trace-viewer/` — the `@playwright-opentelemetry/trace-viewer` package (SolidJS SPA + CLI)
+- `trace-viewer/` — the `@playwright-opentelemetry/trace-viewer` package (Solid 2 SPA + CLI)
 - `trace-api/` — the `@playwright-opentelemetry/trace-api` package (H3 library)
 
 ## Root-level commands

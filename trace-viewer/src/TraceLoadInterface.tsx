@@ -1,11 +1,5 @@
-import { Field } from "@ark-ui/solid/field";
-import {
-	FileUpload,
-	type FileUploadFileAcceptDetails,
-	type FileUploadFileError,
-	type FileUploadFileRejectDetails,
-} from "@ark-ui/solid/file-upload";
-import { createEffect, createSignal, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
+import { Field } from "./headless/field";
 import {
 	parseTraceSourceInput,
 	readTraceTokenQueryParam,
@@ -13,15 +7,6 @@ import {
 } from "./trace-source";
 
 const ZIP_ACCEPT = ".zip,application/zip,application/x-zip-compressed";
-
-const fileErrorMessages: Record<FileUploadFileError, string> = {
-	TOO_MANY_FILES: "Select one trace ZIP file at a time.",
-	FILE_INVALID_TYPE: "Select a Playwright OpenTelemetry trace ZIP file.",
-	FILE_TOO_LARGE: "The trace ZIP file is too large.",
-	FILE_TOO_SMALL: "The trace ZIP file is empty.",
-	FILE_INVALID: "Select a valid trace ZIP file.",
-	FILE_EXISTS: "That trace ZIP file is already selected.",
-};
 
 function isZipFile(file: File): boolean {
 	return (
@@ -31,8 +16,16 @@ function isZipFile(file: File): boolean {
 	);
 }
 
-function fileErrorText(error: FileUploadFileError): string {
-	return fileErrorMessages[error] ?? String(error);
+/** Why the files can't be loaded, or null for one trace ZIP */
+function fileError(files: File[]): string | null {
+	if (files.length === 0) return "Select a trace ZIP file.";
+	if (files.length > 1) return "Select one trace ZIP file at a time.";
+	const [file] = files;
+	if (!file || !isZipFile(file)) {
+		return "Select a Playwright OpenTelemetry trace ZIP file.";
+	}
+	if (file.size === 0) return "The trace ZIP file is empty.";
+	return null;
 }
 
 export interface TraceLoadInterfaceProps {
@@ -47,29 +40,48 @@ export type TraceLoadInterfaceStatus =
 	| { kind: "error"; message: string };
 
 export function TraceLoadInterface(props: TraceLoadInterfaceProps) {
-	const [apiUrl, setApiUrl] = createSignal(props.initialApiUrl ?? "");
-	const [fileError, setFileError] = createSignal("");
+	// Follows the URL of the trace on show, keeping what was typed since
+	const [apiUrl, setApiUrl] = createSignal(
+		(prev?: string) => props.initialApiUrl ?? prev ?? "",
+	);
+	const [fileErrorText, setFileErrorText] = createSignal("");
 	const [apiError, setApiError] = createSignal("");
+	const [dragging, setDragging] = createSignal(false);
+	let fileInput: HTMLInputElement | undefined;
 
-	createEffect(() => {
-		const initialApiUrl = props.initialApiUrl;
-		if (initialApiUrl !== undefined) setApiUrl(initialApiUrl);
-	});
-
-	const handleFileAccept = (details: FileUploadFileAcceptDetails) => {
-		const file = details.files[0];
+	const handleFiles = (files: File[]) => {
+		const error = fileError(files);
+		if (error) {
+			setFileErrorText(error);
+			return;
+		}
+		const [file] = files;
 		if (!file) return;
 
-		setFileError("");
+		setFileErrorText("");
 		setApiError("");
 		props.onLoadSource({ kind: "local-zip", file });
 	};
 
-	const handleFileReject = (details: FileUploadFileRejectDetails) => {
-		const firstError = details.files[0]?.errors[0];
-		setFileError(
-			firstError ? fileErrorText(firstError) : "Select a trace ZIP file.",
-		);
+	const handleDragOver = (event: DragEvent) => {
+		if (!event.dataTransfer?.types.includes("Files")) return;
+		event.preventDefault();
+		event.dataTransfer.dropEffect = "copy";
+		setDragging(true);
+	};
+
+	const handleDragLeave = (event: DragEvent) => {
+		const related = event.relatedTarget;
+		if (related instanceof Node && event.currentTarget instanceof Node) {
+			if (event.currentTarget.contains(related)) return;
+		}
+		setDragging(false);
+	};
+
+	const handleDrop = (event: DragEvent) => {
+		event.preventDefault();
+		setDragging(false);
+		handleFiles([...(event.dataTransfer?.files ?? [])]);
 	};
 
 	const handleApiLoad = () => {
@@ -86,7 +98,7 @@ export function TraceLoadInterface(props: TraceLoadInterfaceProps) {
 		}
 
 		setApiError("");
-		setFileError("");
+		setFileErrorText("");
 		props.onLoadSource(source);
 	};
 
@@ -123,7 +135,7 @@ export function TraceLoadInterface(props: TraceLoadInterfaceProps) {
 						<Field.Input
 							type="text"
 							placeholder="Enter API URL..."
-							class="h-9 min-w-0 flex-1 px-3 text-sm border border-hairline-strong rounded-md focus:ring-4 focus:ring-focus/10 focus:outline-1 focus:-outline-offset-1 focus:outline-focus/50 text-ink placeholder:text-ink-muted data-[invalid]:border-fill-danger"
+							class="h-9 min-w-0 flex-1 px-3 text-sm border border-hairline-strong rounded-md focus:ring-4 focus:ring-focus/10 focus:outline-1 focus:-outline-offset-1 focus:outline-focus/50 text-ink placeholder:text-ink-muted data-invalid:border-fill-danger"
 							value={apiUrl()}
 							onInput={(event) => {
 								setApiUrl(event.currentTarget.value);
@@ -152,37 +164,47 @@ export function TraceLoadInterface(props: TraceLoadInterfaceProps) {
 
 				<div class="text-ink-muted">or</div>
 
-				<Field.Root invalid={Boolean(fileError())}>
-					<FileUpload.Root
-						accept={ZIP_ACCEPT}
-						maxFiles={1}
-						invalid={Boolean(fileError())}
-						onFileAccept={handleFileAccept}
-						onFileReject={handleFileReject}
-						validate={(file) =>
-							isZipFile(file) ? null : ["FILE_INVALID_TYPE"]
-						}
+				<Field.Root invalid={Boolean(fileErrorText())}>
+					<div
+						class="rounded-xl border border-dashed border-hairline-strong bg-surface-subtle px-6 py-8 text-ink-secondary transition-colors data-dragging:border-fill-info-subtle data-dragging:bg-surface-info data-invalid:border-fill-danger data-invalid:bg-surface-danger"
+						data-dragging={dragging()}
+						data-invalid={Boolean(fileErrorText())}
+						onDragEnter={handleDragOver}
+						onDragOver={handleDragOver}
+						onDragLeave={handleDragLeave}
+						onDrop={handleDrop}
 					>
-						<FileUpload.Label class="sr-only">Trace ZIP file</FileUpload.Label>
-						<FileUpload.Dropzone
-							disableClick
-							class="rounded-xl border border-dashed border-hairline-strong bg-surface-subtle px-6 py-8 text-ink-secondary transition-colors data-[dragging]:border-fill-info-subtle data-[dragging]:bg-surface-info data-[invalid]:border-fill-danger data-[invalid]:bg-surface-danger"
-						>
-							<div class="space-y-3">
-								<div class="font-medium text-ink">Drop trace ZIP file here</div>
-								<div class="text-sm text-ink-muted">or</div>
-								<FileUpload.Trigger class="inline-flex h-9 items-center px-4 bg-fill-primary hover:bg-fill-primary/90 rounded-md shadow-sm text-sm font-medium cursor-pointer transition-colors text-ink-inverse">
-									Select file
-								</FileUpload.Trigger>
-							</div>
-						</FileUpload.Dropzone>
-						<FileUpload.HiddenInput />
-					</FileUpload.Root>
+						<div class="space-y-3">
+							<div class="font-medium text-ink">Drop trace ZIP file here</div>
+							<div class="text-sm text-ink-muted">or</div>
+							<button
+								type="button"
+								class="inline-flex h-9 items-center px-4 bg-fill-primary hover:bg-fill-primary/90 rounded-md shadow-sm text-sm font-medium cursor-pointer transition-colors text-ink-inverse"
+								onClick={() => fileInput?.click()}
+							>
+								Select file
+							</button>
+						</div>
+					</div>
+					<input
+						ref={fileInput}
+						type="file"
+						accept={ZIP_ACCEPT}
+						class="sr-only"
+						tabindex="-1"
+						aria-label="Trace ZIP file"
+						onChange={(event) => {
+							const input = event.currentTarget;
+							handleFiles([...(input.files ?? [])]);
+							// Choosing the same file again loads it again
+							input.value = "";
+						}}
+					/>
 					<Field.HelperText class="mt-2 block text-sm text-ink-muted">
 						Upload a local Playwright OpenTelemetry trace ZIP.
 					</Field.HelperText>
 					<Field.ErrorText class="mt-2 block text-sm text-ink-danger">
-						{fileError()}
+						{fileErrorText()}
 					</Field.ErrorText>
 				</Field.Root>
 			</div>

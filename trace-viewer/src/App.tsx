@@ -1,4 +1,4 @@
-import { ErrorBoundary, Match, Switch } from "solid-js";
+import { Errored, Match, Switch } from "solid-js";
 import { TraceAccessDenied } from "./TraceAccessDenied";
 import {
 	TraceLoadInterface,
@@ -15,7 +15,7 @@ export default function App() {
 	const [loadRequest, setLoadRequest] = createTraceLoadRequestSignal();
 	const viewerPanels = readViewerPanelsFromQueryParams();
 	const viewerAction = readViewerActionFromQueryParams();
-	const { traceInfoData, traceInfo } = useTraceInfoLoader(
+	const { state: loadState, traceInfo } = useTraceInfoLoader(
 		() => loadRequest()?.source ?? null,
 	);
 	const loadedTraceInfo = () => (loadRequest() ? traceInfo() : undefined);
@@ -25,7 +25,7 @@ export default function App() {
 	// trace shows as usual, with a notice where the comparison would be.
 	const comparisonSource = () => {
 		const comparison = loadRequest()?.comparison;
-		return comparison && traceInfoData.state === "ready"
+		return comparison && loadState().status === "ready"
 			? comparison.source
 			: null;
 	};
@@ -34,7 +34,7 @@ export default function App() {
 		const requested = loadRequest()?.comparison;
 		if (!requested || !comparisonSource()) return null;
 		const { label } = requested;
-		if (comparisonLoader.traceInfoData.error) {
+		if (comparisonLoader.state().status === "failed") {
 			return { status: "failed", label };
 		}
 		const info = comparisonLoader.traceInfo();
@@ -46,30 +46,37 @@ export default function App() {
 	// layout. One chosen in the load form loads in the form.
 	const skeletonLoadingSource = () => {
 		const request = loadRequest();
-		if (!request || request.origin === "ui" || !traceInfoData.loading) {
+		if (
+			!request ||
+			request.origin === "ui" ||
+			loadState().status !== "loading"
+		) {
 			return undefined;
 		}
 		return request.source;
 	};
 	const accessFailure = () => {
-		const error = traceInfoData.error;
-		return loadRequest() && error instanceof TraceAccessError
-			? error.failure
+		const state = loadState();
+		return loadRequest() &&
+			state.status === "failed" &&
+			state.error instanceof TraceAccessError
+			? state.error.failure
 			: undefined;
 	};
 	const traceLoadInterfaceStatus = (): TraceLoadInterfaceStatus => {
 		const request = loadRequest();
 		if (!request) return { kind: "idle" };
 
-		if (request.origin === "ui" && traceInfoData.loading) {
+		const state = loadState();
+		if (request.origin === "ui" && state.status === "loading") {
 			return {
 				kind: "loading",
 				message: loadingMessage(request.source),
 			};
 		}
 
-		if (traceInfoData.error) {
-			return { kind: "error", message: String(traceInfoData.error) };
+		if (state.status === "failed") {
+			return { kind: "error", message: String(state.error) };
 		}
 
 		return { kind: "idle" };
@@ -77,11 +84,11 @@ export default function App() {
 	const initialApiUrl = () => traceSourceUrl(loadRequest()?.source);
 
 	return (
-		<ErrorBoundary
+		<Errored
 			fallback={(error, reset) => (
 				<div>
 					<h1>Error</h1>
-					<p>{error.message}</p>
+					<p>{errorText(error())}</p>
 					<button type="button" onClick={reset}>
 						Try Again
 					</button>
@@ -129,8 +136,12 @@ export default function App() {
 					</Match>
 				</Switch>
 			</div>
-		</ErrorBoundary>
+		</Errored>
 	);
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
 function loadingMessage(source: TraceSource): string {

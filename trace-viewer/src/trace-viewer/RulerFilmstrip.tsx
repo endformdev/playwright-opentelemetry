@@ -1,11 +1,4 @@
-import {
-	createMemo,
-	createSignal,
-	For,
-	onCleanup,
-	onMount,
-	Show,
-} from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ScreenshotInfo } from "../trace-info-loader";
 import { countFilmstripSlots, FilmstripRow } from "./FilmstripRow";
 import { groupScreenshotsByPage } from "./screenshots";
@@ -39,13 +32,13 @@ function getRowHeightPx(rowCount: number): number {
 export function RulerFilmstrip(props: RulerFilmstripProps) {
 	let plotRef: HTMLDivElement | undefined;
 	const [plotWidthPx, setPlotWidthPx] = createSignal(0);
-	onMount(() => {
+	onSettled(() => {
 		if (!plotRef) return;
 		const observer = new ResizeObserver(([entry]) => {
 			if (entry) setPlotWidthPx(entry.contentRect.width);
 		});
 		observer.observe(plotRef);
-		onCleanup(() => observer.disconnect());
+		return () => observer.disconnect();
 	});
 
 	const rows = createMemo(() => groupScreenshotsByPage(props.screenshots));
@@ -62,13 +55,15 @@ export function RulerFilmstrip(props: RulerFilmstripProps) {
 		props.pointerTimeMs === null ? null : toPercent(props.pointerTimeMs);
 	return (
 		<div
-			class="pointer-events-none absolute inset-x-0 z-[60] border-hairline bg-surface py-2 transition-[opacity,visibility] duration-150"
-			classList={{
-				"bottom-full border-t": props.placement === "above",
-				"top-full border-b": props.placement === "below",
-				"visible opacity-100": props.open,
-				"invisible opacity-0": !props.open,
-			}}
+			class={[
+				"pointer-events-none absolute inset-x-0 z-[60] border-hairline bg-surface py-2 transition-[opacity,visibility] duration-150",
+				{
+					"bottom-full border-t": props.placement === "above",
+					"top-full border-b": props.placement === "below",
+					"visible opacity-100": props.open,
+					"invisible opacity-0": !props.open,
+				},
+			]}
 			data-testid="ruler-filmstrip"
 			aria-hidden="true"
 		>
@@ -77,11 +72,13 @@ export function RulerFilmstrip(props: RulerFilmstripProps) {
 			  away from the ruler, in a band as wide as the panel.
 			*/}
 			<div
-				class="absolute inset-x-0 h-3 from-shade to-transparent"
-				classList={{
-					"bottom-full bg-gradient-to-t": props.placement === "above",
-					"top-full bg-gradient-to-b": props.placement === "below",
-				}}
+				class={[
+					"absolute inset-x-0 h-3 from-shade to-transparent",
+					{
+						"bottom-full bg-gradient-to-t": props.placement === "above",
+						"top-full bg-gradient-to-b": props.placement === "below",
+					},
+				]}
 			/>
 
 			{/*
@@ -94,11 +91,13 @@ export function RulerFilmstrip(props: RulerFilmstripProps) {
 			</Show>
 			<div
 				ref={plotRef}
-				class="relative flex gap-1.5"
-				classList={{
-					"flex-col": props.placement === "above",
-					"flex-col-reverse": props.placement === "below",
-				}}
+				class={[
+					"relative flex gap-1.5",
+					{
+						"flex-col": props.placement === "above",
+						"flex-col-reverse": props.placement === "below",
+					},
+				]}
 				style={{
 					"margin-left": "var(--timeline-plot-inset)",
 					width: "var(--timeline-plot-width)",
@@ -139,11 +138,13 @@ export function RulerFilmstrip(props: RulerFilmstripProps) {
 				{/* From the label, across the padding, into the ruler's hover line */}
 				<Show when={pointerPercent() !== null}>
 					<div
-						class="absolute z-30 w-px bg-fill-primary"
-						classList={{
-							"top-5 -bottom-2": props.placement === "above",
-							"-top-2 bottom-5": props.placement === "below",
-						}}
+						class={[
+							"absolute z-30 w-px bg-fill-primary",
+							{
+								"top-5 -bottom-2": props.placement === "above",
+								"-top-2 bottom-5": props.placement === "below",
+							},
+						]}
 						style={{ left: `${pointerPercent()}%` }}
 						data-testid="ruler-filmstrip-line"
 					/>

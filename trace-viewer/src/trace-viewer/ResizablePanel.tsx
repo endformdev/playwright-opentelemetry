@@ -1,4 +1,5 @@
-import { createSignal, type JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createSignal } from "solid-js";
 
 export interface ResizablePanelProps {
 	direction: "horizontal" | "vertical";
@@ -17,8 +18,8 @@ export interface ResizablePanelProps {
 
 export function ResizablePanel(props: ResizablePanelProps) {
 	const initialSize = () => props.initialFirstPanelSize ?? 50;
-	const minSize = props.minFirstPanelSize ?? 10;
-	const maxSize = props.maxFirstPanelSize ?? 90;
+	const minSize = () => props.minFirstPanelSize ?? 10;
+	const maxSize = () => props.maxFirstPanelSize ?? 90;
 
 	const [userSizes, setUserSizes] = createSignal<Record<string, number>>({});
 	const sizeKey = () => props.sizeKey ?? "";
@@ -44,7 +45,7 @@ export function ResizablePanel(props: ResizablePanelProps) {
 			}
 
 			// Clamp to min/max
-			newSize = Math.max(minSize, Math.min(maxSize, newSize));
+			newSize = Math.max(minSize(), Math.min(maxSize(), newSize));
 			setUserSizes((sizes) => ({ ...sizes, [sizeKey()]: newSize }));
 		};
 
@@ -82,9 +83,9 @@ export function ResizablePanel(props: ResizablePanelProps) {
 				role="separator"
 				aria-orientation={isHorizontal() ? "vertical" : "horizontal"}
 				aria-valuenow={Math.round(firstPanelSize())}
-				aria-valuemin={minSize}
-				aria-valuemax={maxSize}
-				tabIndex={0}
+				aria-valuemin={minSize()}
+				aria-valuemax={maxSize()}
+				tabindex={0}
 				class={`
 					${isHorizontal() ? "w-1 cursor-col-resize px-[1.5px]" : "h-1 cursor-row-resize py-[1.5px]"}
 					${isDragging() ? "bg-fill-primary" : "bg-hairline hover:bg-fill-neutral"}

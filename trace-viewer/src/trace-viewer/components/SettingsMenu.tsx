@@ -1,7 +1,7 @@
-import { Menu } from "@ark-ui/solid/menu";
-import { Check, Circle, Settings } from "lucide-solid";
 import { For } from "solid-js";
-import { Portal } from "solid-js/web";
+import { Menu } from "../../headless/menu";
+import { Portal } from "../../headless/portal";
+import { Check, Circle, Settings } from "./icons";
 import {
 	PLAYER_SCREEN_LABELS,
 	PLAYER_SCREENS,
@@ -21,7 +21,7 @@ export interface SettingsMenuProps {
 const SETTING_KEYS = Object.keys(VIEWER_SETTING_LABELS) as ViewerSectionKey[];
 
 const ITEM_CLASS =
-	"mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-ink-secondary data-[highlighted]:bg-surface-strong data-[disabled]:cursor-not-allowed data-[disabled]:text-ink-muted";
+	"mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-ink-secondary data-highlighted:bg-surface-strong data-disabled:cursor-not-allowed data-disabled:text-ink-muted";
 const GROUP_LABEL_CLASS = "eyebrow px-3 py-1.5 text-ink-muted";
 
 export function SettingsMenu(props: SettingsMenuProps) {
@@ -51,7 +51,7 @@ export function SettingsMenu(props: SettingsMenuProps) {
 									<Menu.CheckboxItem
 										value={key}
 										checked={props.settings[key]}
-										onCheckedChange={(checked) =>
+										onCheckedChange={(checked: boolean) =>
 											props.onSettingChange(key, checked)
 										}
 										closeOnSelect={false}
@@ -73,7 +73,7 @@ export function SettingsMenu(props: SettingsMenuProps) {
 						<Menu.RadioItemGroup
 							id="player-screen"
 							value={props.settings.playerScreen}
-							onValueChange={(details) => {
+							onValueChange={(details: { value: string }) => {
 								const screen = PLAYER_SCREENS.find(
 									(candidate) => candidate === details.value,
 								);

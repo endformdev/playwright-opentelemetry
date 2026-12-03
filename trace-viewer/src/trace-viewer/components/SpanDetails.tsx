@@ -1,6 +1,6 @@
-import { ArrowUpFromDot, ChevronRight } from "lucide-solid";
-import { For, type JSX, Show } from "solid-js";
-import { Dynamic } from "solid-js/web";
+import { ArrowUpFromDot, ChevronRight } from "./icons";
+import { For, Show, untrack } from "solid-js";
+import { Dynamic, type JSX } from "@solidjs/web";
 import {
 	isErrorSpan,
 	type Span,
@@ -32,7 +32,8 @@ export interface SpanDetailsProps {
 }
 
 export function SpanDetails(props: SpanDetailsProps) {
-	const { span, depth, parent } = props.hoveredSpan;
+	// Each hovered span gets a card of its own, so it never changes under one.
+	const { span, depth, parent } = untrack(() => props.hoveredSpan);
 	const color = () =>
 		isErrorSpan(span) ? "#dc2626" : props.colorFn(depth, span);
 	const parentColor = () =>
@@ -84,23 +85,31 @@ export function SpanDetails(props: SpanDetailsProps) {
 			data-span-id={span.id}
 			data-expanded={expanded() ? "true" : "false"}
 			data-focused={props.isFocused ? "true" : undefined}
-			class="overflow-hidden rounded-md border bg-surface transition-all duration-150"
-			classList={{
-				"border-hairline": !props.isFocused,
-				"border-fill-selected ring-2 ring-hairline-info": props.isFocused,
-			}}
+			class={[
+				"overflow-hidden rounded-md border bg-surface transition-all duration-150",
+				{
+					"border-hairline": !props.isFocused,
+					"border-fill-selected ring-2 ring-hairline-info": props.isFocused,
+				},
+			]}
 		>
 			{/* Header: a tint of the span's colour, with the colour itself as a stripe */}
 			<Dynamic
 				component={collapsible() ? "button" : "div"}
 				type={collapsible() ? "button" : undefined}
-				aria-expanded={collapsible() ? expanded() : undefined}
-				onClick={collapsible() ? props.onToggleExpanded : undefined}
-				class="flex w-full items-start gap-2 border-l-4 px-3 py-2 text-left text-ink"
-				classList={{
-					"cursor-pointer transition-[filter] hover:brightness-95":
-						collapsible(),
+				aria-expanded={
+					collapsible() ? (expanded() ? "true" : "false") : undefined
+				}
+				onClick={() => {
+					if (collapsible()) props.onToggleExpanded();
 				}}
+				class={[
+					"flex w-full items-start gap-2 border-l-4 px-3 py-2 text-left text-ink",
+					{
+						"cursor-pointer transition-[filter] hover:brightness-95":
+							collapsible(),
+					},
+				]}
 				style={{
 					"border-left-color": color(),
 					"background-color": `color-mix(in srgb, ${color()} 12%, var(--color-surface))`,
@@ -112,11 +121,13 @@ export function SpanDetails(props: SpanDetailsProps) {
 				</Show>
 				<span class="block min-w-0 flex-1">
 					<span
-						class="block text-[13px] font-semibold leading-snug"
-						classList={{
-							truncate: !expanded(),
-							"break-words": expanded(),
-						}}
+						class={[
+							"block text-[13px] font-semibold leading-snug",
+							{
+								truncate: !expanded(),
+								"break-words": expanded(),
+							},
+						]}
 						data-testid="span-details-title"
 					>
 						<StepTitleText
@@ -127,11 +138,13 @@ export function SpanDetails(props: SpanDetailsProps) {
 					<Show when={!props.displayTitle && span.subtitle}>
 						{(subtitle) => (
 							<span
-								class="mt-0.5 block font-mono text-xs leading-snug text-ink-secondary"
-								classList={{
-									truncate: !expanded(),
-									"wrap-anywhere": expanded(),
-								}}
+								class={[
+									"mt-0.5 block font-mono text-xs leading-snug text-ink-secondary",
+									{
+										truncate: !expanded(),
+										"wrap-anywhere": expanded(),
+									},
+								]}
 								title={subtitle()}
 								data-testid="span-details-subtitle"
 							>
@@ -146,8 +159,10 @@ export function SpanDetails(props: SpanDetailsProps) {
 						<ChevronRight
 							size={14}
 							aria-hidden="true"
-							class="transition-transform duration-150"
-							classList={{ "rotate-90": expanded() }}
+							class={[
+								"transition-transform duration-150",
+								{ "rotate-90": expanded() },
+							]}
 						/>
 					</span>
 				</Show>
@@ -200,11 +215,13 @@ export function SpanDetails(props: SpanDetailsProps) {
 						<div class="flex gap-x-3 items-baseline">
 							<span class="text-ink-muted">Status:</span>
 							<span
-								class="capitalize"
-								classList={{
-									"text-ink-danger-strong font-semibold": isErrorSpan(span),
-									"text-ink": !isErrorSpan(span),
-								}}
+								class={[
+									"capitalize",
+									{
+										"text-ink-danger-strong font-semibold": isErrorSpan(span),
+										"text-ink": !isErrorSpan(span),
+									},
+								]}
 							>
 								{statusLabel()}
 							</span>
@@ -255,15 +272,17 @@ export function SpanDetails(props: SpanDetailsProps) {
 													? "true"
 													: undefined
 											}
-											class="rounded border px-2 py-1.5"
-											classList={{
-												"border-hairline-danger bg-surface-danger":
-													getSpanEventSeverity(event) === "error",
-												"border-hairline-warning bg-surface-warning":
-													getSpanEventSeverity(event) === "warning",
-												"border-hairline bg-surface":
-													getSpanEventSeverity(event) === "default",
-											}}
+											class={[
+												"rounded border px-2 py-1.5",
+												{
+													"border-hairline-danger bg-surface-danger":
+														getSpanEventSeverity(event) === "error",
+													"border-hairline-warning bg-surface-warning":
+														getSpanEventSeverity(event) === "warning",
+													"border-hairline bg-surface":
+														getSpanEventSeverity(event) === "default",
+												},
+											]}
 										>
 											<div class="flex items-baseline justify-between gap-2">
 												<div class="font-semibold text-ink">{event.name}</div>

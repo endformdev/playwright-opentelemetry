@@ -1,4 +1,4 @@
-import { type Accessor, batch, createSignal, untrack } from "solid-js";
+import { type Accessor, createSignal, untrack } from "solid-js";
 import type { FocusedElementType, LockSource } from "./contexts/HoverContext";
 import { useHoverContext } from "./contexts/HoverContext";
 import { useViewportContext } from "./contexts/ViewportContext";
@@ -102,17 +102,15 @@ export function useSpanFocus(options: SpanFocusOptions): SpanFocus {
 		const startMs = Math.min(span.startOffsetMs, timeMs);
 		const endMs = Math.max(span.startOffsetMs + span.durationMs, timeMs);
 		const current = untrack(viewport);
-		batch(() => {
-			animateTo(
-				view === "fit"
-					? fitTimeRange(current, startMs, endMs)
-					: panTimeRangeIntoView(current, startMs, endMs, timeMs),
-			);
-			lock(timeMs, { type: found.panel.elementType, id: spanId }, source);
-			setRevealRequest({
-				spanId,
-				align: view === "fit" ? "center" : "nearest",
-			});
+		animateTo(
+			view === "fit"
+				? fitTimeRange(current, startMs, endMs)
+				: panTimeRangeIntoView(current, startMs, endMs, timeMs),
+		);
+		lock(timeMs, { type: found.panel.elementType, id: spanId }, source);
+		setRevealRequest({
+			spanId,
+			align: view === "fit" ? "center" : "nearest",
 		});
 		return true;
 	};

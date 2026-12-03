@@ -1,10 +1,9 @@
 import {
-	batch,
 	createEffect,
 	createMemo,
 	createSignal,
 	onCleanup,
-	onMount,
+	onSettled,
 	Show,
 	untrack,
 } from "solid-js";
@@ -13,7 +12,6 @@ import { isErrorSpan, type Span } from "../trace-data-loader/exportToSpans";
 import type { TraceInfo } from "../trace-info-loader";
 import { computeActionHolds, getActionHoldPhase } from "./actionHolds";
 import { DetailsPanel } from "./components/DetailsPanel";
-import { LoadingOverlay } from "./components/LoadingOverlay";
 import { SpanTimelinePanel } from "./components/SpanTimelinePanel";
 import { TIMELINE_PANELS } from "./components/timelinePanels";
 import {
@@ -142,11 +140,7 @@ export function TraceViewer(props: TraceViewerProps) {
 						...traceData.browserSpans(),
 						...traceData.externalSpans(),
 					]}
-					screenshots={() =>
-						props.traceInfo.screenshots.loading
-							? []
-							: (props.traceInfo.screenshots() ?? [])
-					}
+					screenshots={() => props.traceInfo.screenshots()}
 					testStartTimeMs={testStartTimeMs}
 				>
 					<TraceViewerInner
@@ -223,8 +217,10 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 	const activeTimelinePanels = createMemo(() =>
 		timelinePanels.filter((panel) => panel.layout().bars.length > 0),
 	);
+	// The panels are chosen once per page load.
+	const panels = untrack(() => props.panels);
 	const { settings, setSetting } = createViewerSettings(
-		props.panels ? viewerSettingsFromPanels(props.panels) : undefined,
+		panels ? viewerSettingsFromPanels(panels) : undefined,
 	);
 	// Regions the settings menu doesn't cover are only chosen by `panels`.
 	const showHeader = () => props.panels?.header ?? true;
@@ -268,7 +264,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 	});
 	const pointer = useTimelinePointer({ plot: () => plotRef });
 	const [scrollbarWidth, setScrollbarWidth] = createSignal(0);
-	onMount(() => {
+	onSettled(() => {
 		const probe = document.createElement("div");
 		probe.style.cssText =
 			"position:absolute;visibility:hidden;width:100px;height:100px;overflow:scroll";
@@ -277,10 +273,9 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 		probe.remove();
 	});
 	// Determine which sections are active/disabled
-	const hasLoadedScreenshots = () =>
-		(props.traceInfo.screenshots() ?? []).length > 0;
+	const hasLoadedScreenshots = () => props.traceInfo.screenshots().length > 0;
 	const hasScreenshots = () =>
-		props.traceInfo.screenshots.loading || hasLoadedScreenshots();
+		props.traceInfo.screenshotsLoading() || hasLoadedScreenshots();
 	/**
 	 * Without screenshots the span panels take the player's place. With none
 	 * of those either, as in the player view, the player stays to say so.
@@ -340,7 +335,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 
 	let arrowKeysScrollDetails = false;
 
-	onMount(() => {
+	onSettled(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.key === "Escape" && mode() !== "hover") {
 				pointer.unlockToPointer();
@@ -377,20 +372,20 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 		};
 		document.addEventListener("pointerdown", onPointerDown, true);
 
-		onCleanup(() => {
+		return () => {
 			document.removeEventListener("keydown", onKeyDown);
 			document.removeEventListener("pointerdown", onPointerDown, true);
-		});
+		};
 	});
 
 	const stepViewer = useStepViewer({
 		structure: testStructure,
-		screenshots: () => props.traceInfo.screenshots() ?? [],
-		testStartTimeMs: props.testStartTimeMs,
+		screenshots: () => props.traceInfo.screenshots(),
+		testStartTimeMs: () => props.testStartTimeMs(),
 		peekTimeMs: pointer.peekTimeMs,
 		loaded: () =>
 			props.traceData.status() === "loaded" &&
-			!props.traceInfo.screenshots.loading,
+			!props.traceInfo.screenshotsLoading(),
 		enabled: showStepViewer,
 		canFrame: () => settings().steps,
 		spanFocus,
@@ -415,7 +410,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 			return null;
 		}
 		const info = comparison.traceInfo();
-		const ready = comparison.ready() && !!info && !info.screenshots.loading;
+		const ready = comparison.ready() && !!info && !info.screenshotsLoading();
 		const shownPageId = stepViewer.screenshot()?.pageId;
 		const shownPage =
 			stepViewer.pages().find((page) => page.pageId === shownPageId) ?? null;
@@ -436,7 +431,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 			testStatus: info?.testInfo.status ?? null,
 			frame: comparison.frame(stepViewer.shownTimeMs(), shownPage),
 			actions: info?.actions() ?? [],
-			noScreenshots: ready && (info?.screenshots() ?? []).length === 0,
+			noScreenshots: ready && info.screenshots().length === 0,
 			note: ready ? comparison.note(frameStepId) : null,
 		};
 	};
@@ -457,7 +452,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 	const holdsOn = createMemo(() => canHold() && settings().playbackHolds);
 	const actionHolds = createMemo(() => {
 		if (!holdsOn()) return [];
-		const screenshots = props.traceInfo.screenshots() ?? [];
+		const screenshots = props.traceInfo.screenshots();
 		const pinnedPageId = stepViewer.pinnedPageId();
 		return computeActionHolds(
 			props.traceInfo.actions(),
@@ -470,7 +465,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 		settings().playbackSpeed ?? getDefaultPlaybackSpeed(holdsOn());
 	const playback = usePlayback({
 		endMs: () => props.traceData.totalDurationMs(),
-		enabled: () => showStepViewer() && !props.traceData.isLoading(),
+		enabled: () => showStepViewer() && props.traceData.status() === "loaded",
 		speed: playbackSpeed,
 		holds: actionHolds,
 	});
@@ -552,10 +547,8 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 	 * names the step on display where time alone would name another.
 	 */
 	const handleRulerSeek = (timeMs: number, stepId?: string) => {
-		batch(() => {
-			lock(timeMs, stepId ? { type: "step", id: stepId } : null, "ruler");
-			animateTo(panTimeRangeIntoView(viewport(), timeMs, timeMs, timeMs));
-		});
+		lock(timeMs, stepId ? { type: "step", id: stepId } : null, "ruler");
+		animateTo(panTimeRangeIntoView(viewport(), timeMs, timeMs, timeMs));
 	};
 
 	/** The highlights the trace has spans for */
@@ -646,19 +639,22 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 	// didn't pass failed. Locking first keeps the step viewer from opening on
 	// the first screenshot instead.
 	let opened = false;
-	createEffect(() => {
-		if (opened || props.traceData.status() !== "loaded") return;
-		opened = true;
-		untrack(() => {
-			const [first] = highlights();
-			if (first) {
-				openOnHighlight(first);
-				return;
-			}
-			const failing = failingStep();
-			if (failing) openOnFailure(failing);
-		});
-	});
+	createEffect(
+		() => props.traceData.status() === "loaded",
+		(loaded) => {
+			if (opened || !loaded) return;
+			opened = true;
+			untrack(() => {
+				const [first] = highlights();
+				if (first) {
+					openOnHighlight(first);
+					return;
+				}
+				const failing = failingStep();
+				if (failing) openOnFailure(failing);
+			});
+		},
+	);
 
 	/**
 	 * Search results and error spans take over the selection and go to the
@@ -799,7 +795,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 			onPointerTime={(timeMs, stepId) =>
 				pointer.hoverTime(timeMs, stepId ? { type: "step", id: stepId } : null)
 			}
-			screenshots={props.traceInfo.screenshots() ?? []}
+			screenshots={props.traceInfo.screenshots()}
 			testStartTimeMs={props.testStartTimeMs()}
 			showFilmstrip={!showPlayerFilmstrip()}
 			filmstripPlacement={showStepViewer() ? "above" : "below"}
@@ -853,11 +849,13 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 				{/* The hovered time, or a search result's while locked: a thin line */}
 				<Show when={mode() !== "locked" && isInPlot(hoverPosition())}>
 					<div
-						class="absolute top-0 bottom-0 w-px pointer-events-none z-50"
-						classList={{
-							"bg-fill-primary": mode() === "hover",
-							"bg-fill-neutral": mode() === "search-override",
-						}}
+						class={[
+							"absolute top-0 bottom-0 w-px pointer-events-none z-50",
+							{
+								"bg-fill-primary": mode() === "hover",
+								"bg-fill-neutral": mode() === "search-override",
+							},
+						]}
 						style={{
 							left: `${hoverPosition()! * 100}%`,
 							transition: motionTransition("left"),
@@ -908,7 +906,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 			actions={props.traceInfo.actions()}
 			actionHold={actionHold()}
 			screenshotsLoading={
-				props.traceInfo.screenshots.loading || stepViewer.screenshotPending()
+				props.traceInfo.screenshotsLoading() || stepViewer.screenshotPending()
 			}
 			noScreenshots={!hasScreenshots()}
 			testStatus={props.traceInfo.testInfo.status}
@@ -945,8 +943,8 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 			filmstrip={
 				showPlayerFilmstrip() ? (
 					<ScreenshotFilmstrip
-						screenshots={props.traceInfo.screenshots() ?? []}
-						screenshotsLoading={props.traceInfo.screenshots.loading}
+						screenshots={props.traceInfo.screenshots()}
+						screenshotsLoading={props.traceInfo.screenshotsLoading()}
 						viewport={viewport()}
 						testStartTimeMs={props.testStartTimeMs()}
 						lockedTimeMs={lockedTimeMs()}
@@ -991,9 +989,6 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 				"--timeline-plot-width": `calc(100cqw - ${2 * TIMELINE_PLOT_INSET_PX + scrollbarWidth()}px)`,
 			}}
 		>
-			<Show when={props.traceData.isLoading()}>
-				<LoadingOverlay />
-			</Show>
 			<Show when={showStepViewer()} fallback={<SpansColumn />}>
 				<Show when={hasAnySpanPanels()} fallback={<StepViewerContent />}>
 					<ResizablePanel

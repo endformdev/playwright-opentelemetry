@@ -5,7 +5,7 @@ import {
 	type Locator,
 	type Page,
 	test,
-} from "@playwright/test";
+} from "./fixtures";
 import {
 	StepViewerComponent,
 	TimelineRulerComponent,

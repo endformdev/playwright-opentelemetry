@@ -3,10 +3,9 @@ import {
 	createMemo,
 	createSignal,
 	For,
-	on,
-	onCleanup,
-	onMount,
+	onSettled,
 	Show,
+	untrack,
 } from "solid-js";
 import type { ScreenshotInfo } from "../trace-info-loader";
 import { useViewportContext } from "./contexts/ViewportContext";
@@ -125,38 +124,48 @@ export function TimelineRuler(props: TimelineRulerProps) {
 	let plotRef: HTMLDivElement | undefined;
 
 	const [ticks, setTicks] = createSignal<TimelineTick[]>([]);
-	const [dragState, setDragState] = createSignal<RulerDragState | null>(null);
+	// Kept here too, as writes reach readers only at the next flush: handlers
+	// running in one task see each other's changes.
+	let currentDrag: RulerDragState | null = null;
+	const [dragState, setDragStateSignal] = createSignal<RulerDragState | null>(
+		null,
+	);
+	const setDragState = (next: RulerDragState | null) => {
+		currentDrag = next;
+		setDragStateSignal(next);
+	};
 	/** The pointer pressed on the ruler, scrubbing while it moves */
-	const [scrubPointerId, setScrubPointerId] = createSignal<number | null>(null);
+	let scrubPointerId: number | null = null;
 	const [pointer, setPointer] = createSignal<{
 		timeMs: number;
 		item: StepRulerItem | null;
 	} | null>(null);
 
 	const [plotWidthPx, setPlotWidthPx] = createSignal(0);
-	const updateTicks = () => {
+	const updateTicks = (durationMs: number) => {
 		const width = plotRef?.getBoundingClientRect().width ?? 0;
 		setPlotWidthPx(width);
-		if (width > 0)
-			setTicks(calculateTimelineScale(props.durationMs, width).ticks);
+		if (width > 0) setTicks(calculateTimelineScale(durationMs, width).ticks);
 	};
-	onMount(() => {
+	onSettled(() => {
 		if (!plotRef) return;
-		const resizeObserver = new ResizeObserver(updateTicks);
+		const resizeObserver = new ResizeObserver(() =>
+			updateTicks(untrack(() => props.durationMs)),
+		);
 		resizeObserver.observe(plotRef);
-		onCleanup(() => resizeObserver.disconnect());
+		return () => resizeObserver.disconnect();
 	});
 
 	// Labels are measured in the page's font, again once its web fonts load.
 	const [fontsVersion, setFontsVersion] = createSignal(0);
-	onMount(() => {
+	onSettled(() => {
 		let disposed = false;
-		onCleanup(() => {
-			disposed = true;
-		});
 		void document.fonts?.ready.then(() => {
 			if (!disposed) setFontsVersion((version) => version + 1);
 		});
+		return () => {
+			disposed = true;
+		};
 	});
 	/** Whether the ruler is laid out, so its font can be read */
 	const plotLaidOut = createMemo(() => plotWidthPx() > 0);
@@ -170,7 +179,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 		return (label: string) =>
 			Math.ceil(context.measureText(label).width) + LABEL_PADDING_PX;
 	});
-	createEffect(on(() => props.durationMs, updateTicks));
+	createEffect(() => props.durationMs, updateTicks);
 
 	const toPercent = (timeMs: number) =>
 		timeToTotalPosition(timeMs, props.viewport) * 100;
@@ -198,11 +207,11 @@ export function TimelineRuler(props: TimelineRulerProps) {
 		const item = getStepRulerItemAtTime(props.segments, timeMs);
 		setPointer({ timeMs, item });
 		props.onPointerTime(timeMs, item?.kind === "step" ? item.step.id : null);
-		if (scrubPointerId() === event.pointerId) props.onSeek(timeMs);
+		if (scrubPointerId === event.pointerId) props.onSeek(timeMs);
 	};
 
 	const handlePointerLeave = () => {
-		if (scrubPointerId() !== null) return;
+		if (scrubPointerId !== null) return;
 		setPointer(null);
 		props.onPointerTime(null, null);
 	};
@@ -218,13 +227,13 @@ export function TimelineRuler(props: TimelineRulerProps) {
 			return;
 		}
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-		setScrubPointerId(event.pointerId);
+		scrubPointerId = event.pointerId;
 		seekAt(event.clientX);
 	};
 
 	// Released outside the ruler, the pointer leaves it once capture ends.
 	const endScrub = (event: PointerEvent) => {
-		if (scrubPointerId() === event.pointerId) setScrubPointerId(null);
+		if (scrubPointerId === event.pointerId) scrubPointerId = null;
 	};
 
 	// Handle drag start on handles or viewport center
@@ -243,7 +252,7 @@ export function TimelineRuler(props: TimelineRulerProps) {
 	};
 
 	const handleMouseMove = (e: MouseEvent) => {
-		const state = dragState();
+		const state = currentDrag;
 		if (!state || !props.onViewportChange) return;
 
 		const deltaX = e.clientX - state.startMouseX;
@@ -313,10 +322,10 @@ export function TimelineRuler(props: TimelineRulerProps) {
 	};
 
 	// Set up global mouse event listeners for drag
-	onMount(() => {
+	onSettled(() => {
 		const onMouseMove = (e: MouseEvent) => handleMouseMove(e);
 		const onMouseUp = (e: MouseEvent) => {
-			const state = dragState();
+			const state = currentDrag;
 			setDragState(null);
 			// A click on the zoom window, without panning it, seeks there too.
 			if (
@@ -330,10 +339,10 @@ export function TimelineRuler(props: TimelineRulerProps) {
 		document.addEventListener("mousemove", onMouseMove);
 		document.addEventListener("mouseup", onMouseUp);
 
-		onCleanup(() => {
+		return () => {
 			document.removeEventListener("mousemove", onMouseMove);
 			document.removeEventListener("mouseup", onMouseUp);
-		});
+		};
 	});
 
 	const getCursor = () => {
@@ -494,8 +503,10 @@ export function TimelineRuler(props: TimelineRulerProps) {
 							<For each={props.segments.steps}>
 								{(segment) => (
 									<div
-										class="absolute inset-y-0"
-										classList={{ "bg-fill-primary/25": isHighlighted(segment) }}
+										class={[
+											"absolute inset-y-0",
+											{ "bg-fill-primary/25": isHighlighted(segment) },
+										]}
 										style={rangeStyle(segment.startMs, segment.endMs)}
 										data-testid="step-ruler-step"
 										data-highlighted={
@@ -509,8 +520,10 @@ export function TimelineRuler(props: TimelineRulerProps) {
 							<For each={props.segments.hooks}>
 								{(hooks) => (
 									<div
-										class="absolute inset-y-0"
-										classList={{ "bg-fill-primary/25": isHoveredHooks(hooks) }}
+										class={[
+											"absolute inset-y-0",
+											{ "bg-fill-primary/25": isHoveredHooks(hooks) },
+										]}
 										style={{
 											...rangeStyle(hooks.startMs, hooks.endMs),
 											"background-image": HOOKS_BACKGROUND,
@@ -528,13 +541,15 @@ export function TimelineRuler(props: TimelineRulerProps) {
 						<For each={stepEdgesMs()}>
 							{(timeMs) => (
 								<div
-									class="pointer-events-none absolute top-[5px] h-[18px] w-px"
-									classList={{
-										"bg-fill-playhead-strong":
-											props.playheadMs !== null && timeMs <= props.playheadMs,
-										"bg-fill-neutral":
-											props.playheadMs === null || timeMs > props.playheadMs,
-									}}
+									class={[
+										"pointer-events-none absolute top-[5px] h-[18px] w-px",
+										{
+											"bg-fill-playhead-strong":
+												props.playheadMs !== null && timeMs <= props.playheadMs,
+											"bg-fill-neutral":
+												props.playheadMs === null || timeMs > props.playheadMs,
+										},
+									]}
 									style={{ left: `${toPercent(timeMs)}%` }}
 									data-testid="step-ruler-edge"
 								/>
@@ -618,7 +633,9 @@ export function TimelineRuler(props: TimelineRulerProps) {
 								data-time-ms={marker.timeMs}
 								data-end-ms={marker.endMs}
 								data-label={marker.label ?? undefined}
-								data-hovered={hoveredMarkerIndex() === index() || undefined}
+								data-hovered={
+									hoveredMarkerIndex() === index() ? "true" : undefined
+								}
 							>
 								<Show
 									when={marker.endMs !== undefined}
@@ -639,11 +656,13 @@ export function TimelineRuler(props: TimelineRulerProps) {
 											<Show when={placement()}>
 												{(at) => (
 													<span
-														class="pointer-events-auto absolute top-7 truncate whitespace-nowrap rounded-sm bg-surface-warning-strong px-1 text-[10px] font-medium text-ink-warning-strong"
-														classList={{
-															"z-10 shadow-sm ring-1 ring-fill-warning":
-																hovered(),
-														}}
+														class={[
+															"pointer-events-auto absolute top-7 truncate whitespace-nowrap rounded-sm bg-surface-warning-strong px-1 text-[10px] font-medium text-ink-warning-strong",
+															{
+																"z-10 shadow-sm ring-1 ring-fill-warning":
+																	hovered(),
+															},
+														]}
 														style={{
 															left: `${at().leftPx - (markerInputs()[index()]?.startPx ?? 0)}px`,
 															width: `${at().widthPx}px`,

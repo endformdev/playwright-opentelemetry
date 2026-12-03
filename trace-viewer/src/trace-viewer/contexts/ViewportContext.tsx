@@ -1,12 +1,11 @@
+import type { JSX } from "@solidjs/web";
 import {
 	type Accessor,
-	batch,
 	createContext,
 	createEffect,
 	createMemo,
 	createSignal,
-	type JSX,
-	onCleanup,
+	onSettled,
 	untrack,
 	useContext,
 } from "solid-js";
@@ -118,66 +117,76 @@ export interface ViewportProviderProps {
 }
 
 export function ViewportProvider(props: ViewportProviderProps) {
-	const [viewport, setTargetViewport] = createSignal<TimelineViewport>(
-		createViewport(props.durationMs() || 1000),
+	// Writes reach readers at the next flush, so the latest target and move
+	// are kept here too: several updates in one event build on each other.
+	let targetViewport = createViewport(
+		untrack(() => props.durationMs()) || 1000,
 	);
+	let activeTransition: ViewportTransition | null = null;
+
+	const [viewport, setViewportSignal] =
+		createSignal<TimelineViewport>(targetViewport);
+	const setTargetViewport = (next: TimelineViewport) => {
+		targetViewport = next;
+		setViewportSignal(next);
+	};
 
 	const [selectionState, setSelectionState] =
 		createSignal<SelectionState | null>(null);
 
-	const [transition, setTransition] = createSignal<ViewportTransition | null>(
-		null,
-	);
+	const [transition, setTransitionSignal] =
+		createSignal<ViewportTransition | null>(null);
+	const setTransition = (next: ViewportTransition | null) => {
+		activeTransition = next;
+		setTransitionSignal(next);
+	};
 
 	const displayedViewport = (): TimelineViewport => {
-		const active = untrack(transition);
-		if (!active) return untrack(viewport);
+		const active = activeTransition;
+		if (!active) return targetViewport;
 		const progress = active.clock.effect?.getComputedTiming().progress ?? 1;
 		return interpolateViewportMapping(active.from, active.to, progress);
 	};
 
 	const stopTransition = () => {
-		const active = untrack(transition);
+		const active = activeTransition;
 		if (!active) return;
 		active.clock.cancel();
 		setTransition(null);
 	};
-	onCleanup(stopTransition);
+	// Leaving, only the clock needs stopping
+	onSettled(() => () => activeTransition?.clock.cancel());
 
 	const animateTo = (target: TimelineViewport) => {
-		batch(() => {
-			const from = displayedViewport();
-			stopTransition();
-			setTargetViewport(target);
-			if (prefersReducedMotion()) return;
+		const from = displayedViewport();
+		stopTransition();
+		setTargetViewport(target);
+		if (prefersReducedMotion()) return;
 
-			// A timer with no target: its eased progress drives every layer.
-			const clock = new Animation(
-				new KeyframeEffect(null, null, {
-					duration: VIEWPORT_ANIMATION_MS,
-					easing: VIEWPORT_ANIMATION_EASING,
-					fill: "both",
-				}),
-				document.timeline,
-			);
-			clock.play();
-			setTransition({ from, to: target, clock });
-			clock.finished.then(
-				() => {
-					if (untrack(transition)?.clock === clock) setTransition(null);
-				},
-				// Cancelled by a newer move or a direct change.
-				() => {},
-			);
-		});
+		// A timer with no target: its eased progress drives every layer.
+		const clock = new Animation(
+			new KeyframeEffect(null, null, {
+				duration: VIEWPORT_ANIMATION_MS,
+				easing: VIEWPORT_ANIMATION_EASING,
+				fill: "both",
+			}),
+			document.timeline,
+		);
+		clock.play();
+		setTransition({ from, to: target, clock });
+		clock.finished.then(
+			() => {
+				if (activeTransition?.clock === clock) setTransition(null);
+			},
+			// Cancelled by a newer move or a direct change.
+			() => {},
+		);
 	};
 
 	const setViewport = (update: ViewportUpdate) => {
-		batch(() => {
-			const shown = displayedViewport();
-			stopTransition();
-			setTargetViewport(typeof update === "function" ? update(shown) : update);
-		});
+		const shown = displayedViewport();
+		stopTransition();
+		setTargetViewport(typeof update === "function" ? update(shown) : update);
 	};
 
 	const renderViewport = createMemo((): TimelineViewport => {
@@ -205,12 +214,13 @@ export function ViewportProvider(props: ViewportProviderProps) {
 			: undefined;
 
 	// Reset viewport when duration changes
-	createMemo(() => {
-		const duration = props.durationMs();
-		if (duration > 0) {
-			setViewport(createViewport(duration));
-		}
-	});
+	createEffect(
+		() => props.durationMs(),
+		(duration) => {
+			if (duration > 0) setViewport(createViewport(duration));
+		},
+		{ defer: true },
+	);
 
 	const pan = (deltaMs: number) => {
 		setViewport((v) => panViewport(v, deltaMs));
@@ -268,11 +278,7 @@ export function ViewportProvider(props: ViewportProviderProps) {
 		endSelection,
 	};
 
-	return (
-		<ViewportContext.Provider value={value}>
-			{props.children}
-		</ViewportContext.Provider>
-	);
+	return <ViewportContext value={value}>{props.children}</ViewportContext>;
 }
 
 export function useViewportContext(): ViewportContextValue {
@@ -295,38 +301,39 @@ export function useViewportLayer(element: () => HTMLElement | undefined): void {
 	let animation: Animation | undefined;
 	const showLabels = () => element()?.removeAttribute("data-labels-hidden");
 
-	createEffect(() => {
-		const active = transition();
-		const target = element();
-		animation?.cancel();
-		animation = undefined;
-		if (!target) return;
+	createEffect(
+		() => [transition(), element()] as const,
+		([active, target]) => {
+			animation?.cancel();
+			animation = undefined;
+			if (!target) return;
 
-		const { scale, translate } = active
-			? getViewportTransform(active.from, active.to)
-			: { scale: 1, translate: 0 };
-		if (scale === 1 && translate === 0) {
-			showLabels();
-			return;
-		}
+			const { scale, translate } = active
+				? getViewportTransform(active.from, active.to)
+				: { scale: 1, translate: 0 };
+			if (scale === 1 && translate === 0) {
+				showLabels();
+				return;
+			}
 
-		// Once hidden, labels stay hidden through chained moves.
-		if (changesScale(active!.from, active!.to)) {
-			target.setAttribute("data-labels-hidden", "");
-		}
-		animation = target.animate(
-			[
-				{
-					transform: `translateX(${translate * 100}%) scaleX(${scale})`,
-					transformOrigin: "0 0",
-				},
-				{ transform: "none", transformOrigin: "0 0" },
-			],
-			{ duration: VIEWPORT_ANIMATION_MS, easing: VIEWPORT_ANIMATION_EASING },
-		);
-		// Only the latest animation finishes; replaced ones are cancelled.
-		animation.onfinish = showLabels;
-	});
+			// Once hidden, labels stay hidden through chained moves.
+			if (changesScale(active!.from, active!.to)) {
+				target.setAttribute("data-labels-hidden", "");
+			}
+			animation = target.animate(
+				[
+					{
+						transform: `translateX(${translate * 100}%) scaleX(${scale})`,
+						transformOrigin: "0 0",
+					},
+					{ transform: "none", transformOrigin: "0 0" },
+				],
+				{ duration: VIEWPORT_ANIMATION_MS, easing: VIEWPORT_ANIMATION_EASING },
+			);
+			// Only the latest animation finishes; replaced ones are cancelled.
+			animation.onfinish = showLabels;
+		},
+	);
 
-	onCleanup(() => animation?.cancel());
+	onSettled(() => () => animation?.cancel());
 }

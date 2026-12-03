@@ -79,11 +79,7 @@ export const SearchProvider: ParentComponent<SearchProviderProps> = (props) => {
 		matchedAttributes,
 	};
 
-	return (
-		<SearchContext.Provider value={value}>
-			{props.children}
-		</SearchContext.Provider>
-	);
+	return <SearchContext value={value}>{props.children}</SearchContext>;
 };
 
 export function useSearch(): SearchContextValue {

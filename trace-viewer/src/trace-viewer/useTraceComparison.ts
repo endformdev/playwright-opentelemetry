@@ -67,7 +67,6 @@ export function useTraceComparison(
 			const comparison = options.comparison();
 			return comparison?.status === "ready" ? comparison.traceInfo : undefined;
 		},
-		undefined,
 		{ equals: (a, b) => a?.traceData === b?.traceData },
 	);
 	const traceData = useTraceDataLoader(traceInfo);
@@ -82,7 +81,9 @@ export function useTraceComparison(
 	const pages = createMemo(() => groupScreenshotsByPage(screenshots()));
 
 	// Matching is done once per pair of traces, from when it's first wanted.
-	const wanted = createMemo((was: boolean) => was || options.enabled(), false);
+	const wanted = createMemo(
+		(was?: boolean) => was === true || options.enabled(),
+	);
 	const alignment = createMemo(
 		(): { match: StepMatch; mapping: TimeMapping } | null => {
 			const info = traceInfo();

@@ -1,4 +1,4 @@
-import { Index, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { findScreenshotAtTime, type ScreenshotPage } from "./screenshots";
 import { selectScreenshots, type TimeRange } from "./selectScreenshots";
 
@@ -71,7 +71,7 @@ export function FilmstripRow(props: FilmstripRowProps) {
 			data-screenshot-page-id={props.page.pageId}
 			data-screenshot-source-count={props.page.screenshots.length}
 		>
-			<Index each={slots()}>
+			<For each={slots()} keyed={false}>
 				{(sampled, index) => {
 					const underPointer = () => index === pointerSlot();
 					// The frame under the pointer is the one at the pointer.
@@ -88,13 +88,15 @@ export function FilmstripRow(props: FilmstripRowProps) {
 					};
 					return (
 						<div
-							class="absolute inset-y-0 overflow-hidden rounded-sm"
-							classList={{
-								"bg-surface": !!screenshot(),
-								"ring-1 ring-hairline": !!screenshot() && !underPointer(),
-								"z-10 ring-2 ring-fill-primary":
-									!!screenshot() && underPointer(),
-							}}
+							class={[
+								"absolute inset-y-0 overflow-hidden rounded-sm",
+								{
+									"bg-surface": !!screenshot(),
+									"ring-1 ring-hairline": !!screenshot() && !underPointer(),
+									"z-10 ring-2 ring-fill-primary":
+										!!screenshot() && underPointer(),
+								},
+							]}
 							style={{
 								left: `${(index / props.slotCount) * 100}%`,
 								width: `calc(${100 / props.slotCount}% - ${FILMSTRIP_SLOT_GAP_PX}px)`,
@@ -109,14 +111,14 @@ export function FilmstripRow(props: FilmstripRowProps) {
 										data-screenshot-timestamp={shown().timestamp}
 										data-screenshot-page-id={shown().pageId}
 										class="h-full w-full select-none object-contain"
-										draggable={false}
+										draggable="false"
 									/>
 								)}
 							</Show>
 						</div>
 					);
 				}}
-			</Index>
+			</For>
 			<Show when={props.numbered}>
 				<span class="absolute top-1 left-1 z-20 flex h-4 min-w-4 items-center justify-center rounded-full bg-gray-900/80 px-1 font-mono text-[9px] leading-none text-white shadow-sm ring-1 ring-white/80">
 					{props.page.number}

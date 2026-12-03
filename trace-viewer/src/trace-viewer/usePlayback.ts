@@ -1,11 +1,4 @@
-import {
-	type Accessor,
-	batch,
-	createEffect,
-	createSignal,
-	on,
-	onCleanup,
-} from "solid-js";
+import { type Accessor, createEffect, createSignal, onSettled } from "solid-js";
 import { useHoverContext } from "./contexts/HoverContext";
 import { useViewportContext } from "./contexts/ViewportContext";
 import {
@@ -75,15 +68,15 @@ export function usePlayback(options: PlaybackOptions): Playback {
 		frame = undefined;
 		setPlaying(false);
 	};
-	onCleanup(pause);
+	onSettled(() => () => {
+		if (frame !== undefined) cancelAnimationFrame(frame);
+	});
 
 	const showPosition = () => {
-		batch(() => {
-			lock(position.timeMs, null, "playback");
-			setHeld(getHeldPlayback(position, options.holds(), options.endMs()));
-			const next = followPlayhead(viewport(), position.timeMs);
-			if (next) animateTo(next);
-		});
+		lock(position.timeMs, null, "playback");
+		setHeld(getHeldPlayback(position, options.holds(), options.endMs()));
+		const next = followPlayhead(viewport(), position.timeMs);
+		if (next) animateTo(next);
 	};
 
 	const tick = (now: number) => {
@@ -117,10 +110,8 @@ export function usePlayback(options: PlaybackOptions): Playback {
 			position = startPlayback(startMs, options.holds());
 		}
 		lastFrameAt = undefined;
-		batch(() => {
-			setPlaying(true);
-			showPosition();
-		});
+		setPlaying(true);
+		showPosition();
 		frame = requestAnimationFrame(tick);
 	};
 
@@ -130,26 +121,26 @@ export function usePlayback(options: PlaybackOptions): Playback {
 	};
 
 	// Anything else taking or releasing the lock pauses playback.
-	createEffect(() => {
-		if (!playing()) return;
-		if (!options.enabled() || lockSource() !== "playback") pause();
-	});
+	createEffect(
+		() => playing() && (!options.enabled() || lockSource() !== "playback"),
+		(interrupted) => {
+			if (interrupted) pause();
+		},
+	);
 
 	// A hold is over once the time on show is someone else's.
-	createEffect(() => {
-		if (!isWherePlaybackLeftIt()) setHeld(null);
+	createEffect(isWherePlaybackLeftIt, (here) => {
+		if (!here) setHeld(null);
 	});
 
 	// Other holds, as when they are switched on or off, apply from here on.
 	createEffect(
-		on(
-			options.holds,
-			(holds) => {
-				position = rejoinPlayback(position.timeMs, holds);
-				setHeld(null);
-			},
-			{ defer: true },
-		),
+		options.holds,
+		(holds) => {
+			position = rejoinPlayback(position.timeMs, holds);
+			setHeld(null);
+		},
+		{ defer: true },
 	);
 
 	const handleKeyDown = (event: KeyboardEvent) => {

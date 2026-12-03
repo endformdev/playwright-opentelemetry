@@ -20,7 +20,11 @@ export default defineConfig({
 	],
 	webServer: [
 		{
-			command: "pnpm build && pnpm preview --host localhost --port 9294",
+			// E2E_SOLID_DEV builds with Solid's dev runtime, which reports its
+			// diagnostics; the tests fail on any of them.
+			command: process.env.E2E_SOLID_DEV
+				? "pnpm build:dev && pnpm preview --host localhost --port 9294"
+				: "pnpm build && pnpm preview --host localhost --port 9294",
 			url: "http://localhost:9294",
 		},
 		{

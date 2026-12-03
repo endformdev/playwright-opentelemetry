@@ -1,11 +1,4 @@
-import {
-	type Accessor,
-	createEffect,
-	createSignal,
-	on,
-	onCleanup,
-	onMount,
-} from "solid-js";
+import { type Accessor, createEffect, createSignal, onSettled } from "solid-js";
 import { type FocusedElement, useHoverContext } from "./contexts/HoverContext";
 import { useViewportContext } from "./contexts/ViewportContext";
 import { timeToViewportPosition, viewportPositionToTime } from "./viewport";
@@ -76,15 +69,27 @@ export function useTimelinePointer(
 		unlock,
 	} = useHoverContext();
 
-	const [selection, setSelection] = createSignal<TimelineSelection | null>(
-		null,
-	);
+	// The drag in progress, kept here too as writes reach readers only at the
+	// next flush: a press and release in one task still make a click.
+	let currentSelection: TimelineSelection | null = null;
+	const [selection, setSelectionSignal] =
+		createSignal<TimelineSelection | null>(null);
+	const setSelection = (next: TimelineSelection | null) => {
+		currentSelection = next;
+		setSelectionSignal(next);
+	};
 	let pointerElement: FocusedElement | null = null;
 	let pointerPosition: number | null = null;
 	const [peekPosition, setPeekPosition] = createSignal<number | null>(null);
 
 	// A move of the lock is what's on screen now, under a pointer left at rest.
-	createEffect(on(lockedTimeMs, () => setPeekPosition(null), { defer: true }));
+	createEffect(
+		lockedTimeMs,
+		() => {
+			setPeekPosition(null);
+		},
+		{ defer: true },
+	);
 
 	const movePointer = (position: number | null) => {
 		pointerPosition = position;
@@ -133,7 +138,7 @@ export function useTimelinePointer(
 		const rect = plot.getBoundingClientRect();
 		const position = (event.clientX - rect.left) / rect.width;
 
-		const current = selection();
+		const current = currentSelection;
 		if (current) {
 			setSelection({
 				...current,
@@ -149,7 +154,7 @@ export function useTimelinePointer(
 	};
 
 	const handleMouseUp = () => {
-		const current = selection();
+		const current = currentSelection;
 		if (!current) return;
 		setSelection(null);
 
@@ -184,9 +189,9 @@ export function useTimelinePointer(
 		// A selection carries on: the drag may come back or end outside.
 	};
 
-	onMount(() => {
+	onSettled(() => {
 		document.addEventListener("mouseup", handleMouseUp);
-		onCleanup(() => document.removeEventListener("mouseup", handleMouseUp));
+		return () => document.removeEventListener("mouseup", handleMouseUp);
 	});
 
 	return {

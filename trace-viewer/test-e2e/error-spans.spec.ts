@@ -1,9 +1,4 @@
-import {
-	type APIRequestContext,
-	expect,
-	type Locator,
-	test,
-} from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, test } from "./fixtures";
 import { TraceViewerPage } from "./page-objects/trace-viewer-page";
 import {
 	generateTraceId,

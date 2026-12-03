@@ -1,10 +1,9 @@
+import type { JSX } from "@solidjs/web";
 import {
 	type Accessor,
-	batch,
 	createContext,
 	createMemo,
 	createSignal,
-	type JSX,
 	useContext,
 } from "solid-js";
 import type { Span } from "../../trace-data-loader/exportToSpans";
@@ -162,21 +161,17 @@ export function HoverProvider(props: HoverProviderProps) {
 		element: FocusedElement | null,
 		source: LockSource = "timeline",
 	) => {
-		batch(() => {
-			setMode("locked");
-			setLockedTimeMs(timeMs);
-			setLockedElement(element);
-			setLockSource(source);
-		});
+		setMode("locked");
+		setLockedTimeMs(timeMs);
+		setLockedElement(element);
+		setLockSource(source);
 	};
 
 	const unlock = () => {
-		batch(() => {
-			setMode("hover");
-			setLockedTimeMs(null);
-			setLockedElement(null);
-			setLockSource(null);
-		});
+		setMode("hover");
+		setLockedTimeMs(null);
+		setLockedElement(null);
+		setLockSource(null);
 	};
 
 	const enterSearchOverride = () => {
@@ -211,11 +206,7 @@ export function HoverProvider(props: HoverProviderProps) {
 		displayFocusedElement,
 	};
 
-	return (
-		<HoverContext.Provider value={value}>
-			{props.children}
-		</HoverContext.Provider>
-	);
+	return <HoverContext value={value}>{props.children}</HoverContext>;
 }
 
 export function useHoverContext(): HoverContextValue {

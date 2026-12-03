@@ -1,9 +1,7 @@
 import {
 	type Accessor,
-	batch,
 	createEffect,
 	createMemo,
-	createResource,
 	createSignal,
 	untrack,
 } from "solid-js";
@@ -143,10 +141,27 @@ export function useStepViewer(options: StepViewerOptions): StepViewer {
 	const screenshotPages = createMemo(() =>
 		groupScreenshotsByPage(options.screenshots()),
 	);
-	const [firstContentfulScreenshot] = createResource(
-		options.screenshots,
-		(screenshots) => findFirstContentfulScreenshot(screenshots),
-	);
+	// Looked for again whenever the screenshots change, keeping the last find
+	// on show meanwhile.
+	const [firstContentful, setFirstContentful] = createSignal<{
+		pending: boolean;
+		screenshot: ScreenshotInfo | null;
+	}>((prev) => {
+		options.screenshots();
+		return { pending: true, screenshot: prev?.screenshot ?? null };
+	});
+	createEffect(options.screenshots, (screenshots) => {
+		let current = true;
+		const settle = (screenshot: ScreenshotInfo | null) => {
+			if (current) setFirstContentful({ pending: false, screenshot });
+		};
+		findFirstContentfulScreenshot(screenshots).then(settle, () => settle(null));
+		return () => {
+			current = false;
+		};
+	});
+	const firstContentfulScreenshot = () => firstContentful().screenshot;
+	const firstContentfulPending = () => firstContentful().pending;
 
 	/** When to show frames from, in the screenshots' clock; null with no time */
 	const frameTimeMs = () => {
@@ -180,7 +195,7 @@ export function useStepViewer(options: StepViewerOptions): StepViewer {
 			timeMs === null
 				? null
 				: findScreenshotAtTime(options.screenshots(), timeMs);
-		return atTime ?? firstContentfulScreenshot() ?? null;
+		return atTime ?? firstContentfulScreenshot();
 	};
 
 	const shownTimeMs = () => {
@@ -199,36 +214,35 @@ export function useStepViewer(options: StepViewerOptions): StepViewer {
 		const stop = stops()[index];
 		if (!stop) return;
 		const timeMs = atTimeMs ?? stop.timeMs;
-		batch(() => {
-			setSelectedIndex(index);
-			const framed =
-				options.canFrame() &&
-				options.spanFocus.focusSpan(stop.stepId, {
-					at: timeMs,
-					source: "step-viewer",
-				});
-			if (!framed) {
-				lock(timeMs, { type: "step", id: stop.stepId }, "step-viewer");
-			}
-		});
+		setSelectedIndex(index);
+		const framed =
+			options.canFrame() &&
+			options.spanFocus.focusSpan(stop.stepId, {
+				at: timeMs,
+				source: "step-viewer",
+			});
+		if (!framed) {
+			lock(timeMs, { type: "step", id: stop.stepId }, "step-viewer");
+		}
 	};
 
 	// Once, and unless a click or key has already chosen where to be.
 	let opened = false;
-	createEffect(() => {
-		if (opened || !options.loaded() || firstContentfulScreenshot.loading) {
-			return;
-		}
-		opened = true;
-		untrack(() => {
-			const frame = firstContentfulScreenshot();
-			if (!frame || !options.enabled() || mode() !== "hover") return;
-			const timeMs = Math.max(0, frame.timestamp - options.testStartTimeMs());
-			const step = getStepSegmentAtTime(segments().steps, timeMs);
-			if (step) goToStop(step.stopIndex, timeMs);
-			else lock(timeMs, null, "ruler");
-		});
-	});
+	createEffect(
+		() => options.loaded() && !firstContentfulPending(),
+		(ready) => {
+			if (opened || !ready) return;
+			opened = true;
+			untrack(() => {
+				const frame = firstContentfulScreenshot();
+				if (!frame || !options.enabled() || mode() !== "hover") return;
+				const timeMs = Math.max(0, frame.timestamp - options.testStartTimeMs());
+				const step = getStepSegmentAtTime(segments().steps, timeMs);
+				if (step) goToStop(step.stopIndex, timeMs);
+				else lock(timeMs, null, "ruler");
+			});
+		},
+	);
 
 	// Stepping moves on from the step the counter shows.
 	const navigate = (direction: -1 | 1) => {
@@ -278,7 +292,7 @@ export function useStepViewer(options: StepViewerOptions): StepViewer {
 		frameIndex,
 		screenshot,
 		shownTimeMs,
-		screenshotPending: () => firstContentfulScreenshot.loading,
+		screenshotPending: firstContentfulPending,
 		pages,
 		pinnedPageId,
 		pinPage: setPinnedPageId,

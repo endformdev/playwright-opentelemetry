@@ -101,12 +101,14 @@ export function createViewerSettings(initial?: ViewerSettings): {
 	settings: Accessor<ViewerSettings>;
 	setSetting: SetViewerSetting;
 } {
-	const [settings, setSettings] = createSignal(
-		initial ?? parseViewerSettings(readStoredSettings()),
-	);
+	// Kept here too, as writes reach readers only at the next flush: several
+	// changes in one event build on each other.
+	let current = initial ?? parseViewerSettings(readStoredSettings());
+	const [settings, setSettings] = createSignal(current);
 
 	const setSetting: SetViewerSetting = (key, value) => {
-		const next = { ...settings(), [key]: value };
+		const next = { ...current, [key]: value };
+		current = next;
 		setSettings(next);
 		if (initial) return;
 		try {

@@ -1,14 +1,16 @@
-import Braces from "lucide-solid/icons/braces";
-import Brush from "lucide-solid/icons/brush";
-import Code from "lucide-solid/icons/code";
-import File from "lucide-solid/icons/file";
-import FileText from "lucide-solid/icons/file-text";
-import Film from "lucide-solid/icons/film";
-import Image from "lucide-solid/icons/image";
-import PanelTop from "lucide-solid/icons/panel-top";
-import Type from "lucide-solid/icons/type";
+import {
+	Braces,
+	Brush,
+	Code,
+	File,
+	FileText,
+	Film,
+	Image,
+	PanelTop,
+	Type,
+} from "./icons";
 
-import type { JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { ResourceType } from "./browserResourceStyles";
 
 export {
