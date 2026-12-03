@@ -35,11 +35,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Build
+        run: pnpm build
+
       - name: Typecheck
         run: pnpm tsc
 
       - name: Unit tests
         run: pnpm test --run
-
-      - name: Build
-        run: pnpm build
