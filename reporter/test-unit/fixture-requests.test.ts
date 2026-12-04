@@ -103,6 +103,63 @@ describe("fixture request/response capture", () => {
 		);
 	});
 
+	it("captures request headers that mark prefetches", async () => {
+		const traceContext = createTraceContext();
+		const request = createRequest("https://example.com/dashboard?_rsc=1", {
+			accept: "*/*",
+			"next-router-prefetch": "1",
+			"sec-purpose": "prefetch;prerender",
+			purpose: "prefetch",
+		});
+		traceContext.requestContexts.set(request, {
+			traceId: traceContext.traceId,
+			spanId: "2222222222222222",
+			parentSpanId: traceContext.rootSpanId,
+			routeAssociation: "active-page",
+		});
+
+		await fixtureCaptureRequestResponse({
+			request,
+			response: createResponse(200, { "content-type": "text/x-component" }),
+			traceContext,
+		});
+
+		const { attributes } = traceContext.spans[0];
+		expect(attributes).toEqual(
+			expect.objectContaining({
+				"http.request.header.next-router-prefetch": ["1"],
+				"http.request.header.sec-purpose": ["prefetch;prerender"],
+				"http.request.header.purpose": ["prefetch"],
+			}),
+		);
+		expect(attributes).not.toHaveProperty("http.request.header.accept");
+	});
+
+	it("leaves out prefetch attributes for ordinary requests", async () => {
+		const traceContext = createTraceContext();
+		const request = createRequest("https://example.com/api/users", {
+			accept: "application/json",
+		});
+		traceContext.requestContexts.set(request, {
+			traceId: traceContext.traceId,
+			spanId: "2222222222222222",
+			parentSpanId: traceContext.rootSpanId,
+			routeAssociation: "active-page",
+		});
+
+		await fixtureCaptureRequestResponse({
+			request,
+			response: createResponse(200, { "content-type": "application/json" }),
+			traceContext,
+		});
+
+		expect(
+			Object.keys(traceContext.spans[0].attributes).filter((name) =>
+				name.startsWith("http.request.header."),
+			),
+		).toEqual([]);
+	});
+
 	it("still emits the span when reading response headers fails", async () => {
 		const traceContext = createTraceContext();
 		const request = createRequest("https://example.com/assets/app.js");
@@ -229,6 +286,7 @@ function createRequest(
 		url: () => url,
 		method: () => "GET",
 		headers: () => headers,
+		allHeaders: async () => headers,
 		timing: () => ({
 			startTime: new Date("2025-11-06T10:00:00.000Z").getTime(),
 			domainLookupStart: -1,

@@ -217,6 +217,17 @@ const SPAN_STATUS_CODE_UNSET = 0;
 const SPAN_STATUS_CODE_ERROR = 2;
 
 /**
+ * Request headers that mark a request as speculative, such as a framework's
+ * link prefetch or the browser's own prefetch and prerender, so these
+ * requests can be told apart from the ones the page needed.
+ */
+const PREFETCH_REQUEST_HEADERS = [
+	"next-router-prefetch",
+	"sec-purpose",
+	"purpose",
+] as const;
+
+/**
  * Captures request/response data and stores the complete network span in the
  * current test trace context. Called after the request has completed.
  *
@@ -264,8 +275,12 @@ export async function fixtureCaptureRequestResponse({
 		statusCodeValue = SPAN_STATUS_CODE_ERROR;
 	}
 
-	// Response events can outlive page teardown; resource detection can fall back to the URL.
-	const responseHeaders = await getResponseHeaders(response);
+	// Response events can outlive page teardown, so reading headers can fail;
+	// resource detection then falls back to the URL.
+	const [requestHeaders, responseHeaders] = await Promise.all([
+		readAllHeaders(request),
+		readAllHeaders(response),
+	]);
 	const contentType = responseHeaders?.["content-type"] ?? null;
 	const cacheControl = responseHeaders?.["cache-control"];
 
@@ -294,6 +309,12 @@ export async function fixtureCaptureRequestResponse({
 	if (cacheControl) {
 		attributes["http.response.header.cache-control"] = [cacheControl];
 	}
+	for (const name of PREFETCH_REQUEST_HEADERS) {
+		const value = requestHeaders?.[name];
+		if (value) {
+			attributes[`http.request.header.${name}`] = [value];
+		}
+	}
 
 	// For error responses, set error.type to the status code
 	if (statusCodeValue === SPAN_STATUS_CODE_ERROR) {
@@ -318,11 +339,11 @@ export async function fixtureCaptureRequestResponse({
 	traceContext.addSpan(networkSpan);
 }
 
-async function getResponseHeaders(
-	response: Response,
+async function readAllHeaders(
+	message: Request | Response,
 ): Promise<Record<string, string> | null> {
 	try {
-		return await response.allHeaders();
+		return await message.allHeaders();
 	} catch {
 		return null;
 	}
