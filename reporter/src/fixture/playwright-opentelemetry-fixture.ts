@@ -287,12 +287,25 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 
 			// Keep the response until the request ends so capture has its final timing.
 			const pendingRequests = new Map<Request, Response>();
+			const captures: Promise<void>[] = [];
+
+			const capture = (request: Request, response: Response) => {
+				captures.push(
+					fixtureCaptureRequestResponse({
+						request,
+						response,
+						traceContext: testTraceContext,
+					}).catch(() => {
+						// Capture can race with page teardown; never fail the test on it.
+					}),
+				);
+			};
 
 			page.on("response", (response) => {
 				pendingRequests.set(response.request(), response);
 			});
 
-			const captureCompletedRequest = async (request: Request) => {
+			const captureCompletedRequest = (request: Request) => {
 				const response = pendingRequests.get(request);
 				pendingRequests.delete(request);
 
@@ -300,18 +313,22 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					return;
 				}
 
-				await fixtureCaptureRequestResponse({
-					request,
-					response,
-					traceContext: testTraceContext,
-				});
+				capture(request, response);
 			};
 
 			page.on("requestfinished", captureCompletedRequest);
 			// Browsers can reject a script after receiving an HTTP error response.
 			page.on("requestfailed", captureCompletedRequest);
 
-			await use(page);
+			try {
+				await use(page);
+			} finally {
+				for (const [request, response] of pendingRequests) {
+					pendingRequests.delete(request);
+					capture(request, response);
+				}
+				await Promise.all(captures);
+			}
 		},
 	});
 }

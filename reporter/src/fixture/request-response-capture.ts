@@ -12,7 +12,9 @@ export interface FixtureCaptureOptions {
 }
 
 /**
- * Resource types for HTTP requests, similar to Chrome DevTools Network tab categories.
+ * Resource types returned by {@link detectResourceType}, similar to Chrome
+ * DevTools Network tab categories. `http.resource.type` may also carry
+ * Playwright resource types directly (such as `"ping"` or `"xhr"`).
  * @see https://developer.chrome.com/docs/devtools/network/reference#type
  */
 export type ResourceType =
@@ -250,13 +252,12 @@ export async function fixtureCaptureRequestResponse({
 	// Get timing information from the request
 	// Playwright's timing() provides:
 	// - startTime: absolute timestamp in ms since epoch
-	// - responseEnd: relative to startTime in ms, -1 if not available
+	// - responseStart / responseEnd: relative to startTime in ms, -1 if not available
 	const timing = request.timing();
 	const startTime = new Date(timing.startTime);
-	const endTime =
-		timing.responseEnd >= 0
-			? new Date(timing.startTime + timing.responseEnd)
-			: new Date(timing.startTime);
+	const endTime = new Date(
+		timing.startTime + Math.max(timing.responseEnd, timing.responseStart, 0),
+	);
 
 	// Parse URL for attributes
 	const parsedUrl = new URL(url);
@@ -284,8 +285,13 @@ export async function fixtureCaptureRequestResponse({
 	const contentType = responseHeaders?.["content-type"] ?? null;
 	const cacheControl = responseHeaders?.["cache-control"];
 
-	// Detect resource type from Content-Type with URL extension fallback
-	const resourceType = detectResourceType(contentType, url);
+	// Prefer Playwright's resource type when it gives a specific classification;
+	// fall back to Content-Type / URL detection for "other".
+	const playwrightResourceType = request.resourceType();
+	const resourceType =
+		playwrightResourceType && playwrightResourceType !== "other"
+			? playwrightResourceType
+			: detectResourceType(contentType, url);
 
 	// Build attributes following OpenTelemetry HTTP semantic conventions
 	const attributes: FixtureSpan["attributes"] = {
