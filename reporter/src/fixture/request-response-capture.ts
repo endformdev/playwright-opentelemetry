@@ -12,7 +12,9 @@ export interface FixtureCaptureOptions {
 }
 
 /**
- * Resource types for HTTP requests, similar to Chrome DevTools Network tab categories.
+ * Resource types returned by {@link detectResourceType}, similar to Chrome
+ * DevTools Network tab categories. `http.resource.type` may also carry
+ * Playwright resource types directly (such as `"ping"` or `"xhr"`).
  * @see https://developer.chrome.com/docs/devtools/network/reference#type
  */
 export type ResourceType =
@@ -253,13 +255,9 @@ export async function fixtureCaptureRequestResponse({
 	// - responseStart / responseEnd: relative to startTime in ms, -1 if not available
 	const timing = request.timing();
 	const startTime = new Date(timing.startTime);
-	const endOffset =
-		timing.responseEnd >= 0
-			? timing.responseEnd
-			: timing.responseStart >= 0
-				? timing.responseStart
-				: 0;
-	const endTime = new Date(timing.startTime + endOffset);
+	const endTime = new Date(
+		timing.startTime + Math.max(timing.responseEnd, timing.responseStart, 0),
+	);
 
 	// Parse URL for attributes
 	const parsedUrl = new URL(url);
@@ -288,11 +286,8 @@ export async function fixtureCaptureRequestResponse({
 	const cacheControl = responseHeaders?.["cache-control"];
 
 	// Prefer Playwright's resource type when it gives a specific classification;
-	// fall back to Content-Type / URL detection for "other" or mocked requests.
-	const playwrightResourceType =
-		typeof request.resourceType === "function"
-			? request.resourceType()
-			: undefined;
+	// fall back to Content-Type / URL detection for "other".
+	const playwrightResourceType = request.resourceType();
 	const resourceType =
 		playwrightResourceType && playwrightResourceType !== "other"
 			? playwrightResourceType

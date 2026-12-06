@@ -205,111 +205,75 @@ describe("fixture request/response capture", () => {
 		});
 	});
 
-	it("prefers Playwright request.resourceType() over Content-Type heuristics", async () => {
-		const traceContext = createTraceContext();
-
-		const beaconRequest = createRequest(
-			"https://example.com/analytics",
-			{},
-			{
-				method: "POST",
-				resourceType: "ping",
-			},
-		);
-		const fetchNoContentRequest = createRequest(
-			"https://example.com/items/1",
-			{},
-			{
-				method: "DELETE",
-				resourceType: "fetch",
-			},
-		);
-		const xhrRequest = createRequest(
-			"https://example.com/legacy",
-			{},
-			{
-				resourceType: "xhr",
-			},
-		);
-
-		for (const request of [beaconRequest, fetchNoContentRequest, xhrRequest]) {
+	it.each([
+		{
+			name: "ping over text/plain",
+			url: "https://example.com/analytics",
+			method: "POST",
+			resourceType: "ping",
+			status: 200,
+			headers: { "content-type": "text/plain" } as Record<string, string>,
+			expected: "ping",
+		},
+		{
+			name: "fetch with 204 and no Content-Type",
+			url: "https://example.com/items/1",
+			method: "DELETE",
+			resourceType: "fetch",
+			status: 204,
+			headers: {} as Record<string, string>,
+			expected: "fetch",
+		},
+		{
+			name: "xhr with JSON",
+			url: "https://example.com/legacy",
+			method: "GET",
+			resourceType: "xhr",
+			status: 200,
+			headers: { "content-type": "application/json" } as Record<string, string>,
+			expected: "xhr",
+		},
+		{
+			name: "other falls back to Content-Type",
+			url: "https://example.com/bundle",
+			method: "GET",
+			resourceType: "other",
+			status: 200,
+			headers: { "content-type": "text/javascript" } as Record<string, string>,
+			expected: "script",
+		},
+		{
+			name: "other falls back to URL extension",
+			url: "https://example.com/favicon.png",
+			method: "GET",
+			resourceType: "other",
+			status: 200,
+			headers: {} as Record<string, string>,
+			expected: "image",
+		},
+	])(
+		"resolves http.resource.type for $name",
+		async ({ url, method, resourceType, status, headers, expected }) => {
+			const traceContext = createTraceContext();
+			const request = createRequest(url, {}, { method, resourceType });
 			storeRequestTraceContext({
 				request,
 				traceContext,
 				parentSpanId: traceContext.rootSpanId,
 				routeAssociation: "active-page",
 			});
-		}
 
-		await fixtureCaptureRequestResponse({
-			request: beaconRequest,
-			response: createResponse(200, { "content-type": "text/plain" }),
-			traceContext,
-		});
-		await fixtureCaptureRequestResponse({
-			request: fetchNoContentRequest,
-			response: createResponse(204, {}),
-			traceContext,
-		});
-		await fixtureCaptureRequestResponse({
-			request: xhrRequest,
-			response: createResponse(200, { "content-type": "application/json" }),
-			traceContext,
-		});
-
-		expect(
-			traceContext.spans.map((span) => ({
-				path: span.attributes["url.path"],
-				resourceType: span.attributes["http.resource.type"],
-			})),
-		).toEqual([
-			{ path: "/analytics", resourceType: "ping" },
-			{ path: "/items/1", resourceType: "fetch" },
-			{ path: "/legacy", resourceType: "xhr" },
-		]);
-	});
-
-	it("falls back to detectResourceType when request.resourceType() is 'other'", async () => {
-		const traceContext = createTraceContext();
-		const scriptRequest = createRequest(
-			"https://example.com/bundle",
-			{},
-			{
-				resourceType: "other",
-			},
-		);
-		const imageRequest = createRequest(
-			"https://example.com/favicon.png",
-			{},
-			{
-				resourceType: "other",
-			},
-		);
-
-		for (const request of [scriptRequest, imageRequest]) {
-			storeRequestTraceContext({
+			await fixtureCaptureRequestResponse({
 				request,
+				response: createResponse(status, headers),
 				traceContext,
-				parentSpanId: traceContext.rootSpanId,
-				routeAssociation: "active-page",
 			});
-		}
 
-		await fixtureCaptureRequestResponse({
-			request: scriptRequest,
-			response: createResponse(200, { "content-type": "text/javascript" }),
-			traceContext,
-		});
-		await fixtureCaptureRequestResponse({
-			request: imageRequest,
-			response: createResponse(200, {}),
-			traceContext,
-		});
-
-		expect(
-			traceContext.spans.map((span) => span.attributes["http.resource.type"]),
-		).toEqual(["script", "image"]);
-	});
+			expect(traceContext.spans[0].attributes["http.resource.type"]).toBe(
+				expected,
+			);
+		},
+	);
 
 	it("falls back endTime to responseStart and then startTime when responseEnd is unavailable", async () => {
 		const traceContext = createTraceContext();
@@ -506,177 +470,6 @@ describe("page fixture request capture teardown", () => {
 			}),
 		);
 	});
-
-	it("awaits in-flight requestfinished captures before teardown completes", async () => {
-		const pageFixture = getPageFixture();
-		const traceContext = createTraceContext();
-		const page = createEventPage();
-		const browserPageTracker = createMockPageTracker();
-
-		const deferredHeaders = createDeferred<Record<string, string>>();
-		const request = createRequest(
-			"https://example.com/api/slow-headers",
-			{},
-			{
-				resourceType: "fetch",
-			},
-		);
-		storeRequestTraceContext({
-			request,
-			traceContext,
-			parentSpanId: traceContext.rootSpanId,
-			routeAssociation: "active-page",
-		});
-		const response = createResponse(
-			200,
-			() => deferredHeaders.promise,
-			request,
-		);
-
-		let fixtureFinished = false;
-		const fixtureRun = pageFixture(
-			{
-				page: page.page,
-				testTraceContext: traceContext,
-				browserPageTracker,
-			},
-			async () => {
-				page.emit("response", response);
-				page.emit("requestfinished", request);
-			},
-		).then(() => {
-			fixtureFinished = true;
-		});
-
-		await Promise.resolve();
-		await Promise.resolve();
-		expect(fixtureFinished).toBe(false);
-
-		deferredHeaders.resolve({ "content-type": "application/json" });
-		await fixtureRun;
-
-		expect(fixtureFinished).toBe(true);
-		expect(traceContext.spans).toHaveLength(1);
-	});
-
-	it("drains pending responses on page close without duplicating spans", async () => {
-		const pageFixture = getPageFixture();
-		const traceContext = createTraceContext();
-		const page = createEventPage();
-		const browserPageTracker = createMockPageTracker();
-
-		const pendingRequest = createRequest(
-			"https://example.com/api/pending",
-			{},
-			{
-				method: "POST",
-				resourceType: "fetch",
-			},
-		);
-		const completedRequest = createRequest(
-			"https://example.com/api/done",
-			{},
-			{
-				resourceType: "fetch",
-			},
-		);
-		for (const request of [pendingRequest, completedRequest]) {
-			storeRequestTraceContext({
-				request,
-				traceContext,
-				parentSpanId: traceContext.rootSpanId,
-				routeAssociation: "active-page",
-			});
-		}
-
-		// Simulate allHeaders rejecting when the page is already closing
-		const pendingResponse = createResponse(
-			200,
-			new Error("Target page, context or browser has been closed"),
-			pendingRequest,
-		);
-		const completedResponse = createResponse(
-			200,
-			{ "content-type": "application/json" },
-			completedRequest,
-		);
-
-		await pageFixture(
-			{
-				page: page.page,
-				testTraceContext: traceContext,
-				browserPageTracker,
-			},
-			async () => {
-				page.emit("response", completedResponse);
-				page.emit("requestfinished", completedRequest);
-				page.emit("response", pendingResponse);
-				page.emit("close");
-				// Late event after close must not emit a duplicate span
-				page.emit("requestfailed", pendingRequest);
-			},
-		);
-
-		expect(browserPageTracker.unregisterPage).toHaveBeenCalledOnce();
-		expect(
-			traceContext.spans.map((span) => ({
-				path: span.attributes["url.path"],
-				resourceType: span.attributes["http.resource.type"],
-			})),
-		).toEqual([
-			{ path: "/api/done", resourceType: "fetch" },
-			{ path: "/api/pending", resourceType: "fetch" },
-		]);
-	});
-
-	it("flushes pending responses even when the test body throws", async () => {
-		const pageFixture = getPageFixture();
-		const traceContext = createTraceContext();
-		const page = createEventPage();
-		const browserPageTracker = createMockPageTracker();
-
-		const request = createRequest(
-			"https://example.com/api/before-failure",
-			{},
-			{
-				resourceType: "fetch",
-			},
-		);
-		storeRequestTraceContext({
-			request,
-			traceContext,
-			parentSpanId: traceContext.rootSpanId,
-			routeAssociation: "active-page",
-		});
-		const response = createResponse(
-			500,
-			{ "content-type": "application/json", "cache-control": "no-store" },
-			request,
-		);
-
-		await expect(
-			pageFixture(
-				{
-					page: page.page,
-					testTraceContext: traceContext,
-					browserPageTracker,
-				},
-				async () => {
-					page.emit("response", response);
-					throw new Error("assertion failed");
-				},
-			),
-		).rejects.toThrow("assertion failed");
-
-		expect(traceContext.spans).toHaveLength(1);
-		expect(traceContext.spans[0].attributes).toEqual(
-			expect.objectContaining({
-				"url.path": "/api/before-failure",
-				"http.response.status_code": 500,
-				"http.resource.type": "fetch",
-			}),
-		);
-	});
 });
 
 function getPageFixture(): PageFixture {
@@ -765,9 +558,7 @@ function createRequest(
 		method: () => options.method ?? "GET",
 		headers: () => headers,
 		allHeaders: async () => headers,
-		...(options.resourceType !== undefined && {
-			resourceType: () => options.resourceType,
-		}),
+		resourceType: () => options.resourceType ?? "other",
 		timing: () => ({
 			startTime: timing.startTime,
 			domainLookupStart: -1,

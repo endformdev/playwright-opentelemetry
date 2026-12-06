@@ -571,6 +571,7 @@ function createRequest(options: {
 		url: () => options.url,
 		method: () => "GET",
 		headers: () => ({}),
+		resourceType: () => "other",
 		isNavigationRequest: () => options.isNavigationRequest,
 		frame: () => {
 			if (!options.page) {

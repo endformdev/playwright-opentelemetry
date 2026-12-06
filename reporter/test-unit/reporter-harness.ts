@@ -299,6 +299,7 @@ export function createMockNetworkObjects(
 		headers: () => ({}),
 		allHeaders: async () => capturedHeaders,
 		headerValue: async (name: string) => capturedHeaders[name] ?? null,
+		resourceType: () => "other",
 		timing: () => ({
 			// Playwright timing() returns:
 			// - startTime: absolute timestamp in ms since epoch

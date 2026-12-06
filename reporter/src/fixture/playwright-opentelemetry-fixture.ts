@@ -272,6 +272,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 		},
 		page: async ({ page, testTraceContext, browserPageTracker }, use) => {
 			browserPageTracker.registerPage(page);
+			page.on("close", () => browserPageTracker.unregisterPage(page));
 			page.on("console", (message) => {
 				browserPageTracker.recordConsoleMessage(page, message);
 			});
@@ -286,35 +287,19 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 
 			// Keep the response until the request ends so capture has its final timing.
 			const pendingRequests = new Map<Request, Response>();
-			const inFlightCaptures = new Set<Promise<void>>();
+			const captures: Promise<void>[] = [];
 
-			const trackCapture = (request: Request, response: Response) => {
-				let capture: Promise<void>;
-				capture = fixtureCaptureRequestResponse({
-					request,
-					response,
-					traceContext: testTraceContext,
-				})
-					.catch(() => {
+			const capture = (request: Request, response: Response) => {
+				captures.push(
+					fixtureCaptureRequestResponse({
+						request,
+						response,
+						traceContext: testTraceContext,
+					}).catch(() => {
 						// Capture can race with page teardown; never fail the test on it.
-					})
-					.finally(() => {
-						inFlightCaptures.delete(capture);
-					});
-				inFlightCaptures.add(capture);
+					}),
+				);
 			};
-
-			const flushPendingRequests = () => {
-				for (const [request, response] of pendingRequests) {
-					pendingRequests.delete(request);
-					trackCapture(request, response);
-				}
-			};
-
-			page.on("close", () => {
-				flushPendingRequests();
-				browserPageTracker.unregisterPage(page);
-			});
 
 			page.on("response", (response) => {
 				pendingRequests.set(response.request(), response);
@@ -328,7 +313,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					return;
 				}
 
-				trackCapture(request, response);
+				capture(request, response);
 			};
 
 			page.on("requestfinished", captureCompletedRequest);
@@ -338,8 +323,11 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			try {
 				await use(page);
 			} finally {
-				flushPendingRequests();
-				await Promise.allSettled(inFlightCaptures);
+				for (const [request, response] of pendingRequests) {
+					pendingRequests.delete(request);
+					capture(request, response);
+				}
+				await Promise.all(captures);
 			}
 		},
 	});

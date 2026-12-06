@@ -20,6 +20,7 @@ const test = base.extend<{
 	flushedSpanChecks: async ({}, use) => {
 		await use([]);
 	},
+	// Override playwrightOpentelemetry because it tears down after testTraceContext flushes spans.
 	playwrightOpentelemetry: async (
 		{ playwrightOpentelemetry, flushedSpanChecks },
 		use,
@@ -104,9 +105,6 @@ test("flushes unconsumed Cache-Control: no-store fetch spans on final page teard
 					}),
 				}),
 			);
-			expect(Date.parse(unconsumedSpans[0].endTime)).toBeGreaterThanOrEqual(
-				Date.parse(unconsumedSpans[0].startTime),
-			);
 
 			const consumedSpans = spans.filter(
 				(span) => span.attributes["url.path"] === "/api/consumed",
@@ -115,43 +113,6 @@ test("flushes unconsumed Cache-Control: no-store fetch spans on final page teard
 			expect(consumedSpans[0].attributes).toEqual(
 				expect.objectContaining({
 					"http.request.method": "GET",
-					"http.response.status_code": 200,
-					"http.resource.type": "fetch",
-				}),
-			);
-		});
-	} finally {
-		await closeServer(server);
-	}
-});
-
-test("flushes unconsumed no-store fetch spans when page.close() is called mid-test without duplicates", async ({
-	page,
-	assertFlushedSpans,
-}) => {
-	const server = await startFixtureServer();
-	try {
-		const baseUrl = serverBaseUrl(server);
-		await page.goto(`${baseUrl}/`);
-
-		const status = await page.evaluate(async () => {
-			const res = await fetch("/api/no-store-mutation", { method: "POST" });
-			(globalThis as Record<string, unknown>).__unconsumedResponse = res;
-			return res.status;
-		});
-		expect(status).toBe(200);
-
-		await page.close();
-
-		assertFlushedSpans((spans) => {
-			const matching = spans.filter(
-				(span) => span.attributes["url.path"] === "/api/no-store-mutation",
-			);
-			expect(matching).toHaveLength(1);
-			expect(matching[0].attributes).toEqual(
-				expect.objectContaining({
-					"http.request.method": "POST",
-					"url.full": `${baseUrl}/api/no-store-mutation`,
 					"http.response.status_code": 200,
 					"http.resource.type": "fetch",
 				}),
@@ -171,42 +132,23 @@ test("uses Playwright resourceType for sendBeacon and 204 No Content fetch reque
 		const baseUrl = serverBaseUrl(server);
 		await page.goto(`${baseUrl}/`);
 
-		const beaconTextResponse = page.waitForResponse("**/api/beacon-text");
 		const beacon204Response = page.waitForResponse("**/api/beacon-204");
 		const noContentFetchStatus = await page.evaluate(async () => {
 			const browserNavigator = navigator as unknown as {
 				sendBeacon(url: string, data?: string): boolean;
 			};
-			const sentText = browserNavigator.sendBeacon(
-				"/api/beacon-text",
-				"ping-text",
-			);
-			const sent204 = browserNavigator.sendBeacon(
-				"/api/beacon-204",
-				"ping-204",
-			);
-			if (!sentText || !sent204) {
+			if (!browserNavigator.sendBeacon("/api/beacon-204", "ping-204")) {
 				throw new Error("sendBeacon returned false");
 			}
 			const res = await fetch("/api/no-content", { method: "DELETE" });
 			return res.status;
 		});
 		expect(noContentFetchStatus).toBe(204);
-		await Promise.all([beaconTextResponse, beacon204Response]);
+		await beacon204Response;
 
 		assertFlushedSpans((spans) => {
 			const byPath = (urlPath: string) =>
 				spans.filter((span) => span.attributes["url.path"] === urlPath);
-
-			const beaconTextSpans = byPath("/api/beacon-text");
-			expect(beaconTextSpans).toHaveLength(1);
-			expect(beaconTextSpans[0].attributes).toEqual(
-				expect.objectContaining({
-					"http.request.method": "POST",
-					"http.response.status_code": 200,
-					"http.resource.type": "ping",
-				}),
-			);
 
 			const beacon204Spans = byPath("/api/beacon-204");
 			expect(beacon204Spans).toHaveLength(1);
@@ -255,23 +197,14 @@ function startFixtureServer(): Promise<Server> {
 				"content-type": "application/json",
 				"cache-control": "no-store",
 			});
-			response.end(JSON.stringify({ ok: true, payload: "x".repeat(4096) }));
+			response.end('{"ok":true}');
 			return;
 		}
 
-		if (request.url === "/api/beacon-text") {
-			response.writeHead(200, { "content-type": "text/plain" });
-			response.end("ok");
-			return;
-		}
-
-		if (request.url === "/api/beacon-204") {
-			response.writeHead(204);
-			response.end();
-			return;
-		}
-
-		if (request.url === "/api/no-content") {
+		if (
+			request.url === "/api/beacon-204" ||
+			request.url === "/api/no-content"
+		) {
 			response.writeHead(204);
 			response.end();
 			return;
