@@ -5,7 +5,8 @@ import {
 	formatPlaybackSpeed,
 	getDefaultPlaybackSpeed,
 	getHeldPlayback,
-	getPlaybackStartMs,
+	getPlaybackRestartAtMs,
+	getPlaybackStart,
 	isPlaybackOver,
 	MAX_PLAYBACK_FRAME_MS,
 	nextPlaybackSpeed,
@@ -40,17 +41,86 @@ describe("formatPlaybackSpeed", () => {
 	});
 });
 
-describe("getPlaybackStartMs", () => {
-	it("starts from the locked time", () => {
-		expect(getPlaybackStartMs(1200, viewport(1000, 3000), 10_000)).toBe(1200);
+describe("getPlaybackRestartAtMs", () => {
+	it("falls back to the end of the trace with no stops or failure", () => {
+		expect(getPlaybackRestartAtMs(10_000, null, null)).toBe(10_000);
+	});
+
+	it("uses the last body stop so trailing teardown is skipped on play", () => {
+		expect(getPlaybackRestartAtMs(10_000, 8500, null)).toBe(8500);
+	});
+
+	it("uses the failing hook when there are no body stops", () => {
+		expect(getPlaybackRestartAtMs(10_000, null, 2000)).toBe(2000);
+	});
+
+	it("waits until a later teardown failure before restarting", () => {
+		expect(getPlaybackRestartAtMs(10_000, 7000, 9200)).toBe(9200);
+	});
+
+	it("keeps the last body stop when an earlier soft failure did not end the test", () => {
+		expect(getPlaybackRestartAtMs(10_000, 8500, 3000)).toBe(8500);
+	});
+
+	it("never exceeds the end of the trace", () => {
+		expect(getPlaybackRestartAtMs(10_000, 10_500, null)).toBe(10_000);
+	});
+});
+
+describe("getPlaybackStart", () => {
+	it("starts from the locked time without restarting", () => {
+		expect(getPlaybackStart(1200, viewport(1000, 3000), 10_000)).toEqual({
+			timeMs: 1200,
+			restarts: false,
+		});
 	});
 
 	it("starts from the start of the view with nothing locked", () => {
-		expect(getPlaybackStartMs(null, viewport(1000, 3000), 10_000)).toBe(1000);
+		expect(getPlaybackStart(null, viewport(1000, 3000), 10_000)).toEqual({
+			timeMs: 1000,
+			restarts: false,
+		});
 	});
 
 	it("starts over from the very end", () => {
-		expect(getPlaybackStartMs(10_000, viewport(8000, 10_000), 10_000)).toBe(0);
+		expect(getPlaybackStart(10_000, viewport(8000, 10_000), 10_000)).toEqual({
+			timeMs: 0,
+			restarts: true,
+		});
+	});
+
+	it("starts over at or past restartAtMs, from restartFromMs", () => {
+		expect(
+			getPlaybackStart(8500, viewport(0, 10_000), 10_000, {
+				restartAtMs: 8500,
+				restartFromMs: 700,
+			}),
+		).toEqual({ timeMs: 700, restarts: true });
+		expect(
+			getPlaybackStart(9200, viewport(0, 10_000), 10_000, {
+				restartAtMs: 8500,
+				restartFromMs: 700,
+			}),
+		).toEqual({ timeMs: 700, restarts: true });
+	});
+
+	it("falls back to 0 when restartFromMs would not move back", () => {
+		expect(
+			getPlaybackStart(2300, viewport(0, 3000, 3000), 3000, {
+				restartAtMs: 2300,
+				restartFromMs: 2300,
+			}),
+		).toEqual({ timeMs: 0, restarts: true });
+	});
+
+	it("does not restart at 0 or on a zero-length trace", () => {
+		expect(
+			getPlaybackStart(0, viewport(0, 1000, 1000), 1000, { restartAtMs: 0 }),
+		).toEqual({ timeMs: 0, restarts: false });
+		expect(getPlaybackStart(0, viewport(0, 0, 0), 0)).toEqual({
+			timeMs: 0,
+			restarts: false,
+		});
 	});
 });
 

@@ -76,6 +76,8 @@ export interface StepViewer {
 	 * opens on. Null with neither.
 	 */
 	shownTimeMs: Accessor<number | null>;
+	/** The time of the first frame with something on it, relative to test start */
+	firstContentfulTimeMs: Accessor<number | null>;
 	/** Whether the frame to show with no time on display is still being found */
 	screenshotPending: Accessor<boolean>;
 	/** Pages that took screenshots; the picker shows when there are several */
@@ -176,6 +178,12 @@ export function useStepViewer(options: StepViewerOptions): StepViewer {
 		};
 	});
 	const firstContentfulScreenshot = () => firstContentful().screenshot;
+	const firstContentfulTimeMs = () => {
+		const frame = firstContentfulScreenshot();
+		return frame
+			? Math.max(0, frame.timestamp - options.testStartTimeMs())
+			: null;
+	};
 	const firstContentfulPending = () => firstContentful().pending;
 
 	/** When to show frames from, in the screenshots' clock; null with no time */
@@ -294,6 +302,7 @@ export function useStepViewer(options: StepViewerOptions): StepViewer {
 		frameIndex,
 		screenshot,
 		shownTimeMs,
+		firstContentfulTimeMs,
 		screenshotPending: firstContentfulPending,
 		pages,
 		pinnedPageId,

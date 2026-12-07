@@ -33,18 +33,61 @@ export function getDefaultPlaybackSpeed(holding: boolean): PlaybackSpeed {
 	return holding ? 2 : 1;
 }
 
+/** Where pressing play starts, and whether that starts over from the beginning. */
+export interface PlaybackStart {
+	timeMs: number;
+	restarts: boolean;
+}
+
+export interface PlaybackStartOptions {
+	/**
+	 * From this time on, nothing left in the test body remains to play, so
+	 * pressing play starts over instead of trailing through teardown. Defaults
+	 * to `endMs`.
+	 */
+	restartAtMs?: number;
+	/**
+	 * Where starting over begins (e.g. the first contentful screenshot so
+	 * replay skips blank setup). Falls back to 0 when that isn't earlier than
+	 * the current time.
+	 */
+	restartFromMs?: number;
+}
+
+/**
+ * The time from which nothing left in the test body remains to play, so
+ * pressing play starts over instead of trailing through teardown. Takes the
+ * last step stop, or later if the test failed in a teardown hook; with neither
+ * it falls back to the end of the trace.
+ */
+export function getPlaybackRestartAtMs(
+	endMs: number,
+	lastStopMs: number | null,
+	failureTimeMs: number | null,
+): number {
+	if (lastStopMs === null && failureTimeMs === null) return endMs;
+	return Math.min(endMs, Math.max(lastStopMs ?? 0, failureTimeMs ?? 0));
+}
+
 /**
  * Where pressing play starts: the locked time, or with nothing locked the
- * start of what is in view. From the very end it starts over.
+ * start of what is in view. From `restartAtMs` on (or the very end) it starts
+ * over from `restartFromMs`, or 0 if that wouldn't move back.
  */
-export function getPlaybackStartMs(
+export function getPlaybackStart(
 	lockedTimeMs: number | null,
 	viewport: TimelineViewport,
 	endMs: number,
-): number {
-	const startMs = lockedTimeMs ?? viewport.visibleStartMs;
-	if (startMs >= endMs) return 0;
-	return Math.max(0, startMs);
+	options: PlaybackStartOptions = {},
+): PlaybackStart {
+	const currentMs = lockedTimeMs ?? viewport.visibleStartMs;
+	const restartAtMs = Math.min(endMs, options.restartAtMs ?? endMs);
+	if (endMs > 0 && currentMs > 0 && currentMs >= restartAtMs) {
+		const restartFromMs = Math.max(0, options.restartFromMs ?? 0);
+		const timeMs = restartFromMs < currentMs ? restartFromMs : 0;
+		return { timeMs, restarts: true };
+	}
+	return { timeMs: Math.max(0, currentMs), restarts: false };
 }
 
 /** A moment playback waits at, so that what happens there can be seen. */

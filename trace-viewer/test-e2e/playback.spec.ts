@@ -141,7 +141,7 @@ test("plays the test back in real time at the chosen speed", async ({
 	});
 
 	await test.step("Playback stops at the end of the trace, on its last screenshot", async () => {
-		await expect(stepViewer.playButton).toBeVisible({ timeout: 5000 });
+		await expect(stepViewer.replayButton).toBeVisible({ timeout: 5000 });
 		expect(await timeMsOf(lockedLine)).toBe(4000);
 		await expect(stepViewer.position).toHaveText("2/2");
 		await expect(stepViewer.screenshot).toHaveAttribute(
@@ -151,8 +151,8 @@ test("plays the test back in real time at the chosen speed", async ({
 		await expectLineInView();
 	});
 
-	await test.step("Playing from the end starts over", async () => {
-		await stepViewer.playButton.click();
+	await test.step("Replaying from the end starts over", async () => {
+		await stepViewer.replayButton.click();
 		await expect.poll(() => timeMsOf(lockedLine)).toBeLessThan(1000);
 		await expectLineInView();
 	});
@@ -194,13 +194,13 @@ test("plays the test back in real time at the chosen speed", async ({
 	await test.step("Arrow keys step on from the step playback is on", async () => {
 		await expect(stepViewer.position).toHaveText("1/2");
 		await page.keyboard.press("ArrowRight");
-		// Now on the second step's stop, focused in the details panel.
+		// Now on the second (last) step's stop, focused in the details panel.
 		await expect(stepViewer.position).toHaveText("2/2");
 		await expect(viewer.details.focusedCards).toHaveAttribute(
 			"data-span-id",
 			(await stepViewer.step.getAttribute("data-span-id"))!,
 		);
-		await expect(stepViewer.playButton).toBeVisible();
+		await expect(stepViewer.replayButton).toBeVisible();
 	});
 
 	await test.step("Stepping through steps takes over from playback", async () => {
@@ -442,5 +442,89 @@ test("holds on each action while playing", async ({ page, request }) => {
 			"false",
 		);
 		await expect(stepViewer.speedButton).toHaveText("0.5×");
+	});
+});
+
+test("opens a failed test with replay and switches between play and replay", async ({
+	page,
+	request,
+}) => {
+	await page.setViewportSize({ width: 1440, height: 1000 });
+	const traceId = randomUUID().replaceAll("-", "");
+	const testStartTime = Date.now();
+
+	const builder = new TraceDataBuilder(traceId, testStartTime).addTestSpan(
+		"Failed checkout",
+		4000,
+		{ status: "failed" },
+	);
+	builder.addStepSpanAndGetId("Before Hooks", 500, { startOffsetMs: 0 });
+	builder.addStepSpanAndGetId("Open cart", 900, { startOffsetMs: 600 });
+	builder.addStepSpanAndGetId("Submit order", 800, {
+		startOffsetMs: 1600,
+		status: { code: 2, message: "Expected order confirmation" },
+	});
+	builder.addStepSpanAndGetId("After Hooks", 600, { startOffsetMs: 3200 });
+	await builder.send(request);
+
+	const screenshotsZip = await createScreenshotsZipFromOffsets({
+		testStartTime,
+		screenshotOffsetsMs: [100, 300, 700, 1700, 2600, 3400],
+		blankOffsetsMs: [100, 300],
+	});
+	const upload = await request.put(
+		`${TRACE_API_URL}/playwright-otel-reporter/v1/screenshots.zip`,
+		{
+			data: Buffer.from(await screenshotsZip.arrayBuffer()),
+			headers: { "Content-Type": "application/zip", "X-Trace-Id": traceId },
+		},
+	);
+	expect(upload.ok()).toBeTruthy();
+
+	const viewer = new TraceViewerPage(page);
+	await viewer.loadTraceFromApi(traceId);
+	const { stepViewer, ruler } = viewer;
+	const lockedLine = viewer.root.locator("[data-locked-time-line]");
+	await page.mouse.move(0, 0);
+
+	await test.step("Opens on the failing step with Replay instead of Play", async () => {
+		await expect(stepViewer.position).toHaveText("2/2", { timeout: 10000 });
+		await expect(stepViewer.stepTitle).toHaveText("Submit order");
+		await expect(ruler.playhead).toHaveAttribute("data-time-ms", "3199");
+		await expect(stepViewer.replayButton).toBeVisible();
+		await expect(stepViewer.replayButton).toHaveAttribute(
+			"title",
+			"Replay from start (Space)",
+		);
+	});
+
+	await test.step("Stepping back switches to Play, and stepping to the end switches back to Replay", async () => {
+		await stepViewer.previousButton.click();
+		await expect(stepViewer.position).toHaveText("1/2");
+		await expect(stepViewer.playButton).toBeVisible();
+		await expect(stepViewer.playButton).toHaveAttribute(
+			"title",
+			"Play (Space)",
+		);
+
+		await stepViewer.nextButton.click();
+		await expect(stepViewer.position).toHaveText("2/2");
+		await expect(stepViewer.replayButton).toBeVisible();
+	});
+
+	await test.step("Clicking Replay jumps to the first contentful frame and plays forward", async () => {
+		await stepViewer.speedButton.click();
+		await stepViewer.speedButton.click();
+		await expect(stepViewer.speedButton).toHaveText("0.5×");
+
+		await stepViewer.replayButton.click();
+		await expect(stepViewer.pauseButton).toBeVisible();
+		const startedAtMs = await timeMsOf(lockedLine);
+		// Skipped blank Before Hooks (100, 300) and jumped back from the failure (3199).
+		expect(startedAtMs).toBeGreaterThanOrEqual(700);
+		expect(startedAtMs).toBeLessThan(1500);
+
+		await stepViewer.pauseButton.click();
+		await expect(stepViewer.playButton).toBeVisible();
 	});
 });

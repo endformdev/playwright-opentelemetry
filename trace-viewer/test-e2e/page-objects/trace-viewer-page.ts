@@ -366,6 +366,7 @@ export class StepViewerComponent {
 	readonly previousButton: Locator;
 	readonly nextButton: Locator;
 	readonly playButton: Locator;
+	readonly replayButton: Locator;
 	readonly pauseButton: Locator;
 	/** Reads the playback speed, as in "2×"; clicking moves to the next one */
 	readonly speedButton: Locator;
@@ -415,6 +416,10 @@ export class StepViewerComponent {
 		this.nextButton = playback.getByRole("button", { name: "Next step" });
 		this.playButton = playback.getByRole("button", {
 			name: "Play",
+			exact: true,
+		});
+		this.replayButton = playback.getByRole("button", {
+			name: "Replay",
 			exact: true,
 		});
 		this.pauseButton = playback.getByRole("button", {
