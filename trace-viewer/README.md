@@ -209,6 +209,24 @@ If you want to build with absolute paths for a specific deployment location:
 VITE_TRACE_VIEWER_BASE=/trace-viewer/ pnpm build
 ```
 
+### Error Reporting (Optional)
+
+By default, the trace viewer includes zero telemetry: local builds, the published `@playwright-opentelemetry/trace-viewer` npm package, and `./components` tree-shake `posthog-js` out completely.
+
+Hosted deployments (such as `trace.endform.dev`) can opt in to cookieless PostHog crash reporting at build time:
+
+```bash
+VITE_POSTHOG_KEY=phc_... VITE_POSTHOG_HOST=/p5g pnpm build
+```
+
+| Variable               | Meaning                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------ |
+| `VITE_POSTHOG_KEY`     | PostHog project key. Leave unset to omit error reporting from the bundle.            |
+| `VITE_POSTHOG_HOST`    | PostHog ingest host or first-party proxy path (default: `https://eu.i.posthog.com`). |
+| `VITE_POSTHOG_UI_HOST` | PostHog UI host (default: `https://eu.posthog.com`).                                 |
+
+When enabled, PostHog runs with `persistence: "memory"` (no cookies or `localStorage`), disables pageviews, autocapture, and session recording, drops non-`$exception` events, and strips trace source URLs and auth tokens before sending. Production builds emit public source maps so PostHog can unminify stack traces automatically.
+
 ## Local Development
 
 ```bash

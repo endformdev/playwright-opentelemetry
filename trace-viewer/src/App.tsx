@@ -1,9 +1,10 @@
-import { Errored, Match, Switch } from "solid-js";
+import { createEffect, createMemo, Errored, Match, Switch } from "solid-js";
 import { TraceAccessDenied } from "./TraceAccessDenied";
 import {
 	TraceLoadInterface,
 	type TraceLoadInterfaceStatus,
 } from "./TraceLoadInterface";
+import { captureException } from "./errorReporting";
 import { TraceAccessError, useTraceInfoLoader } from "./trace-info-loader";
 import { createTraceLoadRequestSignal, type TraceSource } from "./trace-source";
 import { TraceViewer, TraceViewerSkeleton } from "./trace-viewer";
@@ -30,6 +31,55 @@ export default function App() {
 			: null;
 	};
 	const comparisonLoader = useTraceInfoLoader(comparisonSource, "comparison");
+
+	const primaryLoadFailure = createMemo(
+		() => {
+			const state = loadState();
+			if (state.status !== "failed") return null;
+			return {
+				error: state.error,
+				sourceKind: loadRequest()?.source.kind ?? "unknown",
+			};
+		},
+		{
+			equals: (prev, next) =>
+				prev === next ||
+				(prev !== null && next !== null && prev.error === next.error),
+		},
+	);
+	createEffect(primaryLoadFailure, (failure) => {
+		if (!failure) return;
+		captureException(failure.error, {
+			error_source: "trace_load",
+			trace_slot: "primary",
+			trace_source_kind: failure.sourceKind,
+		});
+	});
+
+	const comparisonLoadFailure = createMemo(
+		() => {
+			const state = comparisonLoader.state();
+			if (state.status !== "failed") return null;
+			return {
+				error: state.error,
+				sourceKind: loadRequest()?.comparison?.source.kind ?? "unknown",
+			};
+		},
+		{
+			equals: (prev, next) =>
+				prev === next ||
+				(prev !== null && next !== null && prev.error === next.error),
+		},
+	);
+	createEffect(comparisonLoadFailure, (failure) => {
+		if (!failure) return;
+		captureException(failure.error, {
+			error_source: "trace_load",
+			trace_slot: "comparison",
+			trace_source_kind: failure.sourceKind,
+		});
+	});
+
 	const comparison = (): ViewerComparison | null => {
 		const requested = loadRequest()?.comparison;
 		if (!requested || !comparisonSource()) return null;
@@ -88,15 +138,20 @@ export default function App() {
 
 	return (
 		<Errored
-			fallback={(error, reset) => (
-				<div>
-					<h1>Error</h1>
-					<p>{errorText(error())}</p>
-					<button type="button" onClick={reset}>
-						Try Again
-					</button>
-				</div>
-			)}
+			fallback={(error, reset) => {
+				createEffect(error, (caught) => {
+					captureException(caught, { error_source: "render_boundary" });
+				});
+				return (
+					<div>
+						<h1>Error</h1>
+						<p>{errorText(error())}</p>
+						<button type="button" onClick={reset}>
+							Try Again
+						</button>
+					</div>
+				);
+			}}
 		>
 			<div class="flex h-screen w-screen bg-surface text-ink">
 				<Switch
