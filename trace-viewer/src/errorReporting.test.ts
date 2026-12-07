@@ -1,6 +1,7 @@
 import type { CaptureResult } from "posthog-js";
 import { describe, expect, it } from "vitest";
 import {
+	createPostHogConfig,
 	sanitizeEvent,
 	sanitizeUrl,
 	scrubSensitiveText,
@@ -192,5 +193,36 @@ describe("sanitizeEvent", () => {
 		expect(input.properties.$session_entry_url).toContain(
 			"traceToken=entry_secret",
 		);
+	});
+});
+
+describe("createPostHogConfig", () => {
+	it("disables remote config, external scripts, and non-error capture", () => {
+		const config = createPostHogConfig({
+			apiHost: "/p5g",
+			uiHost: "https://eu.posthog.com",
+		});
+
+		expect(config).toMatchObject({
+			api_host: "/p5g",
+			ui_host: "https://eu.posthog.com",
+			persistence: "memory",
+			person_profiles: "identified_only",
+			advanced_disable_flags: true,
+			disable_external_dependency_loading: true,
+			autocapture: false,
+			capture_pageview: false,
+			capture_pageleave: false,
+			capture_performance: false,
+			capture_dead_clicks: false,
+			capture_heatmaps: false,
+			disable_session_recording: true,
+			disable_surveys: true,
+			disable_product_tours: true,
+			disable_conversations: true,
+			disable_web_experiments: true,
+			disable_scroll_properties: true,
+			capture_exceptions: true,
+		});
 	});
 });
