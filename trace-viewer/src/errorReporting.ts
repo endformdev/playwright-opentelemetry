@@ -38,7 +38,7 @@ const pendingExceptions: PendingException[] = [];
  * Starts opt-in PostHog crash reporting when built with `VITE_POSTHOG_KEY`.
  *
  * When `VITE_POSTHOG_KEY` is unset (local dev, npm builds, self-hosted defaults),
- * the dynamic import of `posthog-js` is dead-code-eliminated at build time.
+ * the dynamic import of `posthog-js/no-external` is dead-code-eliminated at build time.
  */
 export function initErrorReporting(): void {
 	if (!import.meta.env.VITE_POSTHOG_KEY) return;
@@ -62,7 +62,7 @@ export function initErrorReporting(): void {
 		return;
 	}
 
-	loadingPromise = import("posthog-js")
+	loadingPromise = import("posthog-js/no-external")
 		.then(({ default: posthog }) => {
 			posthog.init(key, {
 				api_host: apiHost,
@@ -70,11 +70,20 @@ export function initErrorReporting(): void {
 				defaults: "2025-05-24",
 				persistence: "memory",
 				person_profiles: "identified_only",
+				advanced_disable_flags: true,
+				disable_external_dependency_loading: true,
 				autocapture: false,
 				capture_pageview: false,
 				capture_pageleave: false,
+				capture_performance: false,
+				capture_dead_clicks: false,
+				capture_heatmaps: false,
 				disable_session_recording: true,
 				disable_surveys: true,
+				disable_product_tours: true,
+				disable_conversations: true,
+				disable_web_experiments: true,
+				disable_scroll_properties: true,
 				capture_exceptions: true,
 				before_send: sanitizeEvent,
 				loaded: (instance) => {
