@@ -77,6 +77,7 @@
 		"@zip.js/zip.js": "catalog:",
 		"endform": "^0.85.2",
 		"h3": "catalog:",
+		"posthog-js": "1.457.11",
 		"solid-js": "2.0.4",
 		"tailwindcss": "^4.3.0",
 		"tsx": "catalog:",

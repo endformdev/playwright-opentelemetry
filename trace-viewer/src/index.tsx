@@ -4,6 +4,9 @@ import { render } from "@solidjs/web";
 import "@fontsource-variable/inter";
 import "./index.css";
 import App from "./App";
+import { initErrorReporting } from "./errorReporting";
+
+initErrorReporting();
 
 const root = document.getElementById("root");
 
