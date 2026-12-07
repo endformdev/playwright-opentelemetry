@@ -241,7 +241,7 @@ test("following a real test across its two pages, by step and by playing it", as
 		await expect(stepViewer.position).toHaveText(`${stopCount}/${stopCount}`, {
 			timeout: 15000,
 		});
-		await expect(stepViewer.playButton).toBeVisible({ timeout: 15000 });
+		await expect(stepViewer.replayButton).toBeVisible({ timeout: 15000 });
 		await expect.poll(() => ruler.filledRatio()).toBeCloseTo(1, 2);
 	});
 

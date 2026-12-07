@@ -33,7 +33,11 @@ import {
 	PLAYER_BIG_SCREEN_SIZE_PERCENT,
 } from "./panelSizing";
 import { ResizablePanel } from "./ResizablePanel";
-import { getDefaultPlaybackSpeed, nextPlaybackSpeed } from "./playback";
+import {
+	getDefaultPlaybackSpeed,
+	getPlaybackRestartAtMs,
+	nextPlaybackSpeed,
+} from "./playback";
 import type { NavigationDirection } from "./spanNavigation";
 import type { SpanSelectionPlacement } from "./spanSelection";
 import { ScreenshotFilmstrip } from "./ScreenshotFilmstrip";
@@ -464,10 +468,54 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 				pinnedPageId ?? findScreenshotAtTime(screenshots, atMs)?.pageId ?? null,
 		);
 	});
+	/** The step the test failed at, when it didn't pass */
+	const failingStep = createMemo(() => {
+		const { status } = props.traceInfo.testInfo;
+		if (status === "passed" || status === "skipped") return null;
+		return findFailingStep(props.traceData.steps(), testStructure());
+	});
+
+	/**
+	 * Where a span shows its result: the stop of the last step inside it,
+	 * where stepping shows what that step did. Null when no step is inside it.
+	 */
+	const resultStopOf = (span: Span) => {
+		const spanEndMs = span.startOffsetMs + span.durationMs;
+		return (
+			[...stepViewer.stops()].reverse().find((stop) => {
+				const step = spanById().get(stop.stepId);
+				return (
+					step !== undefined &&
+					step.startOffsetMs >= span.startOffsetMs &&
+					step.startOffsetMs + step.durationMs <= spanEndMs
+				);
+			}) ?? null
+		);
+	};
+
+	const failureTimeMs = createMemo(() => {
+		const failing = failingStep();
+		if (!failing) return null;
+		return (
+			resultStopOf(failing)?.timeMs ??
+			failing.startOffsetMs + failing.durationMs
+		);
+	});
+
+	const playbackRestartAtMs = createMemo(() =>
+		getPlaybackRestartAtMs(
+			props.traceData.totalDurationMs(),
+			stepViewer.stops().at(-1)?.timeMs ?? null,
+			failureTimeMs(),
+		),
+	);
+
 	const playbackSpeed = () =>
 		settings().playbackSpeed ?? getDefaultPlaybackSpeed(holdsOn());
 	const playback = usePlayback({
 		endMs: () => props.traceData.totalDurationMs(),
+		restartAtMs: playbackRestartAtMs,
+		restartFromMs: () => stepViewer.firstContentfulTimeMs() ?? 0,
 		enabled: () => showStepViewer() && props.traceData.status() === "loaded",
 		speed: playbackSpeed,
 		holds: actionHolds,
@@ -567,31 +615,6 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 	const highlightedSpanIds = createMemo(
 		() => new Set(highlights().map((highlight) => highlight.span.id)),
 	);
-
-	/** The step the test failed at, when it didn't pass */
-	const failingStep = createMemo(() => {
-		const { status } = props.traceInfo.testInfo;
-		if (status === "passed" || status === "skipped") return null;
-		return findFailingStep(props.traceData.steps(), testStructure());
-	});
-
-	/**
-	 * Where a span shows its result: the stop of the last step inside it,
-	 * where stepping shows what that step did. Null when no step is inside it.
-	 */
-	const resultStopOf = (span: Span) => {
-		const spanEndMs = span.startOffsetMs + span.durationMs;
-		return (
-			[...stepViewer.stops()].reverse().find((stop) => {
-				const step = spanById().get(stop.stepId);
-				return (
-					step !== undefined &&
-					step.startOffsetMs >= span.startOffsetMs &&
-					step.startOffsetMs + step.durationMs <= spanEndMs
-				);
-			}) ?? null
-		);
-	};
 
 	/** Where a highlighted span shows its result, unless asked for its start */
 	const highlightResultStop = (highlight: ResolvedViewerHighlight) =>
@@ -923,6 +946,7 @@ function TraceViewerInner(props: TraceViewerInnerProps) {
 			onActivate={stepViewer.activate}
 			onNavigate={stepViewer.navigate}
 			playing={playback.playing()}
+			willRestart={playback.willRestart()}
 			playbackSpeed={playbackSpeed()}
 			onTogglePlayback={playback.toggle}
 			onCycleSpeed={() =>

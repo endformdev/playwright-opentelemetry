@@ -7,6 +7,7 @@ import {
 	Pause,
 	Pin,
 	Play,
+	RotateCcw,
 } from "./components/icons";
 import { For, Show } from "solid-js";
 import { isErrorSpan, type Span } from "../trace-data-loader/exportToSpans";
@@ -28,6 +29,8 @@ export interface PlayerControlBarProps {
 	onActivate: () => void;
 	onNavigate: (direction: -1 | 1) => void;
 	playing: boolean;
+	/** Pressing play right now will start over from the beginning */
+	willRestart: boolean;
 	playbackSpeed: PlaybackSpeed;
 	onTogglePlayback: () => void;
 	onCycleSpeed: () => void;
@@ -68,10 +71,10 @@ const BUTTON_CLASS =
 
 /**
  * The player's one row of controls, under the screenshot: the transport
- * (previous step, play/pause, next step, speed, and in a trace with actions
- * whether playback holds on them), the step the viewer is on, with several
- * pages a picker to pin one of them, and when the embedding page asks for
- * one, a button for its action.
+ * (previous step, play/pause/replay, next step, speed, and in a trace with
+ * actions whether playback holds on them), the step the viewer is on, with
+ * several pages a picker to pin one of them, and when the embedding page asks
+ * for one, a button for its action.
  */
 export function PlayerControlBar(props: PlayerControlBarProps) {
 	const active = () => props.stopIndex !== null;
@@ -121,12 +124,22 @@ export function PlayerControlBar(props: PlayerControlBarProps) {
 								!props.playing,
 						},
 					]}
-					aria-label={props.playing ? "Pause" : "Play"}
-					title={props.playing ? "Pause (Space)" : "Play (Space)"}
+					aria-label={
+						props.playing ? "Pause" : props.willRestart ? "Replay" : "Play"
+					}
+					title={
+						props.playing
+							? "Pause (Space)"
+							: props.willRestart
+								? "Replay from start (Space)"
+								: "Play (Space)"
+					}
 					onClick={() => props.onTogglePlayback()}
 				>
 					{props.playing ? (
 						<Pause size={14} fill="currentColor" aria-hidden="true" />
+					) : props.willRestart ? (
+						<RotateCcw size={15} strokeWidth={2.25} aria-hidden="true" />
 					) : (
 						<Play
 							size={14}

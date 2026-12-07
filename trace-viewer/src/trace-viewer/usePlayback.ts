@@ -5,7 +5,7 @@ import {
 	advancePlayback,
 	followPlayhead,
 	getHeldPlayback,
-	getPlaybackStartMs,
+	getPlaybackStart,
 	type HeldPlayback,
 	isPlaybackOver,
 	type PlaybackHold,
@@ -18,6 +18,16 @@ import {
 export interface PlaybackOptions {
 	/** Where playback stops: the end of the trace */
 	endMs: Accessor<number>;
+	/**
+	 * From this time on, pressing play starts over instead of trailing through
+	 * teardown; defaults to `endMs`
+	 */
+	restartAtMs?: Accessor<number>;
+	/**
+	 * Where starting over begins (e.g. the first contentful frame); defaults
+	 * to 0
+	 */
+	restartFromMs?: Accessor<number>;
 	/** Whether the playback controls are on screen and Space toggles playing */
 	enabled: Accessor<boolean>;
 	/** Takes effect at once, even mid-playback */
@@ -28,6 +38,11 @@ export interface PlaybackOptions {
 
 export interface Playback {
 	playing: Accessor<boolean>;
+	/**
+	 * Whether pressing play right now will start over from the beginning
+	 * instead of playing on from here
+	 */
+	willRestart: Accessor<boolean>;
 	/**
 	 * The hold playback is waiting at, also once paused there; null while it
 	 * moves and when the time on show is no longer playback's
@@ -101,10 +116,23 @@ export function usePlayback(options: PlaybackOptions): Playback {
 	const isWherePlaybackLeftIt = () =>
 		lockSource() === "playback" && lockedTimeMs() === position.timeMs;
 
+	const nextStart = () => {
+		// Paused partway through an action hold, playing finishes that hold.
+		if (isWherePlaybackLeftIt() && held() !== null) {
+			return { timeMs: position.timeMs, restarts: false };
+		}
+		return getPlaybackStart(lockedTimeMs(), viewport(), options.endMs(), {
+			restartAtMs: options.restartAtMs?.(),
+			restartFromMs: options.restartFromMs?.(),
+		});
+	};
+
+	const willRestart = () => !playing() && nextStart().restarts;
+
 	const play = () => {
 		const endMs = options.endMs();
 		if (!options.enabled() || endMs <= 0) return;
-		const startMs = getPlaybackStartMs(lockedTimeMs(), viewport(), endMs);
+		const { timeMs: startMs } = nextStart();
 		if (!isWherePlaybackLeftIt() || startMs !== position.timeMs) {
 			position = startPlayback(startMs, options.holds());
 		}
@@ -156,5 +184,5 @@ export function usePlayback(options: PlaybackOptions): Playback {
 		return true;
 	};
 
-	return { playing, held, toggle, handleKeyDown };
+	return { playing, willRestart, held, toggle, handleKeyDown };
 }
