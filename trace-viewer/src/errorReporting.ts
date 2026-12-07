@@ -1,9 +1,4 @@
-import type {
-	CaptureResult,
-	PostHog,
-	PostHogConfig,
-	Properties,
-} from "posthog-js";
+import type { CaptureResult, PostHog, Properties } from "posthog-js";
 import { TraceAccessError } from "./trace-info-loader/traceAccessError";
 
 const DEFAULT_POSTHOG_HOST = "https://eu.i.posthog.com";
@@ -69,7 +64,32 @@ export function initErrorReporting(): void {
 
 	loadingPromise = import("posthog-js/no-external")
 		.then(({ default: posthog }) => {
-			posthog.init(key, createPostHogConfig({ apiHost, uiHost }));
+			posthog.init(key, {
+				api_host: apiHost,
+				ui_host: uiHost,
+				defaults: "2025-05-24",
+				persistence: "memory",
+				person_profiles: "identified_only",
+				advanced_disable_flags: true,
+				disable_external_dependency_loading: true,
+				autocapture: false,
+				capture_pageview: false,
+				capture_pageleave: false,
+				capture_performance: false,
+				capture_dead_clicks: false,
+				capture_heatmaps: false,
+				disable_session_recording: true,
+				disable_surveys: true,
+				disable_product_tours: true,
+				disable_conversations: true,
+				disable_web_experiments: true,
+				disable_scroll_properties: true,
+				capture_exceptions: true,
+				before_send: sanitizeEvent,
+				loaded: (instance) => {
+					instance.register({ app: "trace-viewer" });
+				},
+			});
 
 			posthogClient = posthog;
 			for (const pending of pendingExceptions.splice(0)) {
@@ -80,45 +100,6 @@ export function initErrorReporting(): void {
 			pendingExceptions.length = 0;
 			loadingPromise = null;
 		});
-}
-
-/**
- * Builds an error-reporting-only PostHog config that makes no remote config,
- * feature flag, or external script requests on load.
- */
-export function createPostHogConfig({
-	apiHost,
-	uiHost,
-}: {
-	apiHost: string;
-	uiHost: string;
-}): Partial<PostHogConfig> {
-	return {
-		api_host: apiHost,
-		ui_host: uiHost,
-		defaults: "2025-05-24",
-		persistence: "memory",
-		person_profiles: "identified_only",
-		advanced_disable_flags: true,
-		disable_external_dependency_loading: true,
-		autocapture: false,
-		capture_pageview: false,
-		capture_pageleave: false,
-		capture_performance: false,
-		capture_dead_clicks: false,
-		capture_heatmaps: false,
-		disable_session_recording: true,
-		disable_surveys: true,
-		disable_product_tours: true,
-		disable_conversations: true,
-		disable_web_experiments: true,
-		disable_scroll_properties: true,
-		capture_exceptions: true,
-		before_send: sanitizeEvent,
-		loaded: (instance) => {
-			instance.register({ app: "trace-viewer" });
-		},
-	};
 }
 
 /**

@@ -225,7 +225,7 @@ VITE_POSTHOG_KEY=phc_... VITE_POSTHOG_HOST=/p5g pnpm build
 | `VITE_POSTHOG_HOST`    | PostHog ingest host or first-party proxy path (default: `https://eu.i.posthog.com`). |
 | `VITE_POSTHOG_UI_HOST` | PostHog UI host (default: `https://eu.posthog.com`).                                 |
 
-When enabled, PostHog uses `posthog-js/no-external` with `persistence: "memory"` (no cookies or `localStorage`), disables remote config, feature flags, external script loading, pageviews, autocapture, web vitals, dead clicks, heatmaps, and session recording, drops non-`$exception` events, and strips trace source URLs and auth tokens before sending — so no network requests are made until an error actually occurs. Production builds emit public source maps so PostHog can unminify stack traces automatically.
+When enabled, PostHog runs with `persistence: "memory"` (no cookies or `localStorage`), disables pageviews, autocapture, and session recording, drops non-`$exception` events, and strips trace source URLs and auth tokens before sending. Production builds emit public source maps so PostHog can unminify stack traces automatically.
 
 ## Local Development
 
