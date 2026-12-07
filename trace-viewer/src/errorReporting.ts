@@ -1,4 +1,4 @@
-import type { CaptureResult, PostHog } from "posthog-js";
+import type { CaptureResult, PostHog, Properties } from "posthog-js";
 import { TraceAccessError } from "./trace-info-loader/traceAccessError";
 
 const DEFAULT_POSTHOG_HOST = "https://eu.i.posthog.com";
@@ -6,12 +6,8 @@ const DEFAULT_POSTHOG_UI_HOST = "https://eu.posthog.com";
 
 const SAFE_URL_QUERY_PARAMS = new Set(["view", "theme", "action"]);
 
-const URL_EVENT_PROPERTIES = [
-	"$current_url",
-	"$referrer",
-	"$initial_current_url",
-	"$initial_referrer",
-] as const;
+const URL_PROPERTY_KEY_PATTERN =
+	/^(?:\$(?:initial_|session_entry_))?\$?(?:current_url|url|referrer)$/;
 
 const BROWSER_NETWORK_ERROR_MESSAGES = new Set([
 	"Failed to fetch",
@@ -19,8 +15,13 @@ const BROWSER_NETWORK_ERROR_MESSAGES = new Set([
 	"Load failed",
 ]);
 
-const SENSITIVE_TOKEN_PARAM_PATTERN =
-	/([?&](?:traceToken|compareToken)=)[^&\s"'#:;,)]+/gi;
+const REMOTE_TRACE_FETCH_ERROR_PATTERN =
+	/Failed to fetch trace data from \S+:\s*(\d{3})[\s\S]*/;
+
+const TRACE_ZIP_NOT_FOUND_PATTERN = /Trace ZIP not found:\s*\S+/g;
+
+const SENSITIVE_QUERY_PARAM_PATTERN =
+	/([?&](?:traceToken|compareToken|traceSource|compareSource)=)[^&\s"'#:;,)]+/gi;
 
 const MAX_PENDING_EXCEPTIONS = 20;
 
@@ -50,11 +51,12 @@ export function initErrorReporting(): void {
 	const uiHost =
 		import.meta.env.VITE_POSTHOG_UI_HOST?.trim() || DEFAULT_POSTHOG_UI_HOST;
 
-	// A sandboxed iframe without `allow-same-origin` has an opaque origin ("null"),
-	// so a relative proxy path like `/p5g` cannot resolve.
+	// A sandboxed iframe without `allow-same-origin` has an opaque effective
+	// origin (`window.origin === "null"`), even when `location.origin` still
+	// reflects the document's HTTPS URL, so relative proxy paths cannot resolve.
 	if (
 		typeof window !== "undefined" &&
-		window.location.origin === "null" &&
+		window.origin === "null" &&
 		apiHost.startsWith("/")
 	) {
 		return;
@@ -127,14 +129,15 @@ export function shouldCaptureException(error: unknown): boolean {
 
 /**
  * Restricts outgoing PostHog traffic to `$exception` events, drops noisy
- * browser network/abort exceptions, and strips trace URLs and auth tokens.
+ * browser network/abort exceptions, and strips trace URLs, private endpoints,
+ * and auth tokens.
  */
 export function sanitizeEvent(
 	event: CaptureResult | null,
 ): CaptureResult | null {
 	if (!event || event.event !== "$exception") return null;
 
-	const properties = { ...event.properties };
+	const properties = sanitizeUrlProperties(event.properties);
 
 	const exceptionList = properties.$exception_list;
 	if (Array.isArray(exceptionList) && exceptionList.length > 0) {
@@ -144,16 +147,13 @@ export function sanitizeEvent(
 		properties.$exception_list = exceptionList.map(scrubExceptionEntry);
 	}
 
-	for (const key of URL_EVENT_PROPERTIES) {
-		const value = properties[key];
-		if (typeof value === "string") {
-			properties[key] = sanitizeUrl(value);
-		}
-	}
-
 	return {
 		...event,
 		properties,
+		...(event.$set ? { $set: sanitizeUrlProperties(event.$set) } : {}),
+		...(event.$set_once
+			? { $set_once: sanitizeUrlProperties(event.$set_once) }
+			: {}),
 	};
 }
 
@@ -178,9 +178,29 @@ export function sanitizeUrl(rawUrl: string): string {
 	}
 }
 
-/** Redacts `traceToken` and `compareToken` values from error text. */
-export function scrubSensitiveTokens(text: string): string {
-	return text.replace(SENSITIVE_TOKEN_PARAM_PATTERN, "$1[redacted]");
+/**
+ * Strips private trace endpoints, raw HTTP response bodies, and sensitive query
+ * parameter values (`traceToken`, `compareToken`, `traceSource`, `compareSource`)
+ * from error messages.
+ */
+export function scrubSensitiveText(text: string): string {
+	return text
+		.replace(
+			REMOTE_TRACE_FETCH_ERROR_PATTERN,
+			"Failed to fetch trace data: HTTP $1",
+		)
+		.replace(TRACE_ZIP_NOT_FOUND_PATTERN, "Trace ZIP not found")
+		.replace(SENSITIVE_QUERY_PARAM_PATTERN, "$1[redacted]");
+}
+
+function sanitizeUrlProperties(properties: Properties): Properties {
+	const sanitized: Properties = { ...properties };
+	for (const [key, value] of Object.entries(sanitized)) {
+		if (typeof value === "string" && URL_PROPERTY_KEY_PATTERN.test(key)) {
+			sanitized[key] = sanitizeUrl(value);
+		}
+	}
+	return sanitized;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -208,7 +228,7 @@ function scrubExceptionEntry(entry: unknown): unknown {
 	if (typeof entry !== "object" || entry === null) return entry;
 	const record = entry as Record<string, unknown>;
 	if (typeof record.value !== "string") return entry;
-	const scrubbed = scrubSensitiveTokens(record.value);
+	const scrubbed = scrubSensitiveText(record.value);
 	if (scrubbed === record.value) return entry;
 	return { ...record, value: scrubbed };
 }
