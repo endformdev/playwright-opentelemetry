@@ -49,7 +49,7 @@ export interface PlaybackStartOptions {
 	/**
 	 * Where starting over begins (e.g. the first contentful screenshot so
 	 * replay skips blank setup). Falls back to 0 when that isn't earlier than
-	 * the current time.
+	 * `restartAtMs`.
 	 */
 	restartFromMs?: number;
 }
@@ -72,7 +72,7 @@ export function getPlaybackRestartAtMs(
 /**
  * Where pressing play starts: the locked time, or with nothing locked the
  * start of what is in view. From `restartAtMs` on (or the very end) it starts
- * over from `restartFromMs`, or 0 if that wouldn't move back.
+ * over from `restartFromMs`, or 0 if that isn't before `restartAtMs`.
  */
 export function getPlaybackStart(
 	lockedTimeMs: number | null,
@@ -84,7 +84,7 @@ export function getPlaybackStart(
 	const restartAtMs = Math.min(endMs, options.restartAtMs ?? endMs);
 	if (endMs > 0 && currentMs > 0 && currentMs >= restartAtMs) {
 		const restartFromMs = Math.max(0, options.restartFromMs ?? 0);
-		const timeMs = restartFromMs < currentMs ? restartFromMs : 0;
+		const timeMs = restartFromMs < restartAtMs ? restartFromMs : 0;
 		return { timeMs, restarts: true };
 	}
 	return { timeMs: Math.max(0, currentMs), restarts: false };

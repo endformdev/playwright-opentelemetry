@@ -104,11 +104,17 @@ describe("getPlaybackStart", () => {
 		).toEqual({ timeMs: 700, restarts: true });
 	});
 
-	it("falls back to 0 when restartFromMs would not move back", () => {
+	it("falls back to 0 when restartFromMs is not before restartAtMs", () => {
 		expect(
 			getPlaybackStart(2300, viewport(0, 3000, 3000), 3000, {
 				restartAtMs: 2300,
 				restartFromMs: 2300,
+			}),
+		).toEqual({ timeMs: 0, restarts: true });
+		expect(
+			getPlaybackStart(4000, viewport(0, 4000, 4000), 4000, {
+				restartAtMs: 3199,
+				restartFromMs: 3400,
 			}),
 		).toEqual({ timeMs: 0, restarts: true });
 	});
