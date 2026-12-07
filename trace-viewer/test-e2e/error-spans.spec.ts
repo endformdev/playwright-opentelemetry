@@ -307,6 +307,12 @@ test("keeps a selected tiny nested error step locked while shift-wheel-zooming a
 		}),
 	).toBeVisible();
 
+	// Selecting a tiny error from the dropdown zooms straight to max zoom to
+	// frame it; zoom back out while keeping it locked so zooming in below has
+	// room to grow regardless of whether the fit animation has finished.
+	await viewer.wheelTimelineAtRatio(0.9, 200, { shift: true });
+	await expect(viewer.ruler.zoomWindow).toHaveCount(0);
+
 	const initialBox = await boundingBoxFor(expectationStep);
 
 	await viewer.wheelTimelineAtRatio(0.9, -200, {
