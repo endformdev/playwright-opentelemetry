@@ -150,7 +150,9 @@ export function useTraceInfoLoader(
 		);
 		data.loadActions().then(
 			(value) => {
-				if (current) setActions(value);
+				// A service worker from before actions existed can still be the
+				// one answering, and leaves them out.
+				if (current) setActions(value ?? []);
 			},
 			() => {},
 		);
