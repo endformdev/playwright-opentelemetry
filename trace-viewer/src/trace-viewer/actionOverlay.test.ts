@@ -296,4 +296,127 @@ describe("placeActionOverlay", () => {
 			box: { x: -10, y: 50, width: 30, height: 20 },
 		});
 	});
+
+	it("keeps keyboard overlays even without viewport metadata or matching aspect ratio", () => {
+		const keyOverlay = {
+			method: "keyboardPress",
+			failed: false,
+			opacity: 1,
+			keys: [{ key: "Meta+K", count: 1 }],
+		};
+		expect(placeActionOverlay(keyOverlay, null, image)).toEqual(keyOverlay);
+		expect(
+			placeActionOverlay(
+				{
+					...keyOverlay,
+					method: "press",
+					box: { x: 100, y: 100, width: 80, height: 30 },
+				},
+				{ width: 1280, height: 720 },
+				{ width: 400, height: 400 },
+			),
+		).toEqual({
+			method: "press",
+			failed: false,
+			opacity: 1,
+			keys: [{ key: "Meta+K", count: 1 }],
+		});
+	});
+});
+
+describe("keyboard action bursts in findActionOverlay", () => {
+	function keyAction(
+		start: number,
+		end: number,
+		key: string,
+		extra: Partial<TraceAction> = {},
+	): TraceAction {
+		return {
+			pageId: "page-0",
+			start,
+			end,
+			method: "keyboardPress",
+			key,
+			failed: false,
+			...extra,
+		};
+	}
+
+	it("folds consecutive presses of the same key within the burst window into a count", () => {
+		const actions = [
+			keyAction(1000, 1020, "ArrowDown"),
+			keyAction(1120, 1140, "ArrowDown"),
+			keyAction(1240, 1260, "ArrowDown"),
+		];
+		expect(findActionOverlay(actions, "page-0", 1250)).toEqual({
+			method: "keyboardPress",
+			failed: false,
+			opacity: 1,
+			keys: [{ key: "ArrowDown", count: 3 }],
+		});
+	});
+
+	it("keeps a trail of up to three distinct keys across a fast sequence", () => {
+		const actions = [
+			keyAction(1000, 1020, "Escape"),
+			keyAction(1100, 1120, "Meta+K"),
+			keyAction(1250, 1270, "ArrowDown"),
+			keyAction(1360, 1380, "ArrowDown"),
+			keyAction(1470, 1490, "ArrowDown"),
+			keyAction(1650, 1670, "Enter", {
+				method: "press",
+				box: { x: 20, y: 40, width: 180, height: 32 },
+			}),
+		];
+		expect(findActionOverlay(actions, "page-0", 1660)).toEqual({
+			method: "press",
+			failed: false,
+			opacity: 1,
+			box: { x: 20, y: 40, width: 180, height: 32 },
+			keys: [
+				{ key: "Meta+K", count: 1 },
+				{ key: "ArrowDown", count: 3 },
+				{ key: "Enter", count: 1 },
+			],
+		});
+	});
+
+	it("breaks the burst on long pauses, non-key actions, or failure transitions", () => {
+		const longGap = [
+			keyAction(1000, 1020, "Meta+K"),
+			keyAction(3000, 3020, "Enter"),
+		];
+		expect(findActionOverlay(longGap, "page-0", 3010)?.keys).toEqual([
+			{ key: "Enter", count: 1 },
+		]);
+
+		const withClick = [
+			keyAction(1000, 1020, "Tab"),
+			{ ...clickAction, start: 1050, end: 1090 },
+			keyAction(1150, 1170, "Tab"),
+		];
+		expect(findActionOverlay(withClick, "page-0", 1160)?.keys).toEqual([
+			{ key: "Tab", count: 1 },
+		]);
+
+		const withFailure = [
+			keyAction(1000, 1020, "Enter"),
+			keyAction(1100, 1120, "Enter", { failed: true }),
+		];
+		expect(findActionOverlay(withFailure, "page-0", 1110)?.keys).toEqual([
+			{ key: "Enter", count: 1 },
+			{ key: "Enter", count: 1 },
+		]);
+	});
+
+	it("ignores actions from other pages when assembling a keyboard burst", () => {
+		const actions = [
+			keyAction(1000, 1020, "ArrowDown", { pageId: "page-0" }),
+			keyAction(1050, 1070, "Escape", { pageId: "page-1" }),
+			keyAction(1100, 1120, "ArrowDown", { pageId: "page-0" }),
+		];
+		expect(findActionOverlay(actions, "page-0", 1110)?.keys).toEqual([
+			{ key: "ArrowDown", count: 2 },
+		]);
+	});
 });

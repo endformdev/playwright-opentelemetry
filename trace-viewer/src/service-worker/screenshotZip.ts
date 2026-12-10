@@ -50,6 +50,8 @@ export interface TraceAction {
 	box?: ActionBox;
 	/** Where a drag started */
 	dragFrom?: ActionPoint;
+	/** The key or chord pressed, such as "Enter", "Tab", or "Meta+K" */
+	key?: string;
 	failed: boolean;
 }
 
@@ -157,7 +159,11 @@ function parseAction(value: unknown): TraceAction | undefined {
 	}
 	const point = parsePoint(value.point);
 	const box = parseBox(value.box);
-	if (!point && !box) return undefined;
+	const key =
+		typeof value.key === "string" && value.key.length > 0
+			? value.key
+			: undefined;
+	if (!point && !box && !key) return undefined;
 	const dragFrom = parsePoint(value.dragFrom);
 	return {
 		pageId: value.pageId,
@@ -167,6 +173,7 @@ function parseAction(value: unknown): TraceAction | undefined {
 		...(point ? { point } : {}),
 		...(box ? { box } : {}),
 		...(dragFrom ? { dragFrom } : {}),
+		...(key ? { key } : {}),
 		failed: value.failed === true,
 	};
 }

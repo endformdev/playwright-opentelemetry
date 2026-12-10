@@ -18,6 +18,13 @@ export const BURST_LANDED_HOLD_MS = 180;
 export const BURST_GAP_MS = 200;
 /** How long playback stays on an action that failed. */
 export const FAILED_HOLD_MS = 1000;
+/**
+ * Keyboard-only actions appear in one fixed place in the lower third, so they
+ * don't need a long aim beat to draw the eye across the page.
+ */
+export const KEY_AIM_HOLD_MS = 160;
+export const KEY_BURST_AIM_HOLD_MS = 80;
+export const KEY_BURST_LANDED_HOLD_MS = 150;
 
 /**
  * Playback waiting at an action: first at where it is about to land, then
@@ -61,11 +68,20 @@ export function computeActionHolds(
 			previous !== undefined && action.start - previous.end < BURST_GAP_MS;
 		const followedClosely =
 			next !== undefined && next.start - action.end < BURST_GAP_MS;
-		const aimMs = followsClosely ? BURST_AIM_HOLD_MS : AIM_HOLD_MS;
+		const keyOnly = action.key !== undefined && !action.point && !action.box;
+		const aimMs = keyOnly
+			? followsClosely
+				? KEY_BURST_AIM_HOLD_MS
+				: KEY_AIM_HOLD_MS
+			: followsClosely
+				? BURST_AIM_HOLD_MS
+				: AIM_HOLD_MS;
 		const landedMs = action.failed
 			? FAILED_HOLD_MS
 			: followedClosely
-				? BURST_LANDED_HOLD_MS
+				? keyOnly
+					? KEY_BURST_LANDED_HOLD_MS
+					: BURST_LANDED_HOLD_MS
 				: LANDED_HOLD_MS;
 		return {
 			timeMs: Math.max(0, action.start - testStartTimeMs),

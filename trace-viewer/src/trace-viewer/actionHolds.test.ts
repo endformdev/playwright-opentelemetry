@@ -8,6 +8,9 @@ import {
 	computeActionHolds,
 	FAILED_HOLD_MS,
 	getActionHoldPhase,
+	KEY_AIM_HOLD_MS,
+	KEY_BURST_AIM_HOLD_MS,
+	KEY_BURST_LANDED_HOLD_MS,
 	LANDED_HOLD_MS,
 } from "./actionHolds";
 
@@ -63,6 +66,41 @@ describe("computeActionHolds", () => {
 		expect(middle.durationMs).toBe(BURST_AIM_HOLD_MS + BURST_LANDED_HOLD_MS);
 		expect(last.aimMs).toBe(BURST_AIM_HOLD_MS);
 		expect(last.durationMs).toBe(BURST_AIM_HOLD_MS + LANDED_HOLD_MS);
+	});
+
+	it("uses shorter aim and burst holds for keyboard-only actions while keeping full aim for element presses", () => {
+		const [standalone, burstFirst, burstLast, elementPress, failedKey] =
+			computeActionHolds(
+				[
+					action(1000, 1010, { method: "keyboardPress", key: "Meta+K" }),
+					action(2000, 2010, { method: "keyboardPress", key: "ArrowDown" }),
+					action(2050, 2060, { method: "keyboardPress", key: "ArrowDown" }),
+					action(3000, 3020, {
+						method: "press",
+						key: "Enter",
+						box: { x: 10, y: 20, width: 100, height: 30 },
+					}),
+					action(4000, 4020, {
+						method: "keyboardPress",
+						key: "Escape",
+						failed: true,
+					}),
+				],
+				TEST_START,
+				onPage("page-0"),
+			);
+		expect(standalone.aimMs).toBe(KEY_AIM_HOLD_MS);
+		expect(standalone.durationMs).toBe(KEY_AIM_HOLD_MS + LANDED_HOLD_MS);
+		expect(burstFirst.aimMs).toBe(KEY_AIM_HOLD_MS);
+		expect(burstFirst.durationMs).toBe(
+			KEY_AIM_HOLD_MS + KEY_BURST_LANDED_HOLD_MS,
+		);
+		expect(burstLast.aimMs).toBe(KEY_BURST_AIM_HOLD_MS);
+		expect(burstLast.durationMs).toBe(KEY_BURST_AIM_HOLD_MS + LANDED_HOLD_MS);
+		expect(elementPress.aimMs).toBe(AIM_HOLD_MS);
+		expect(elementPress.durationMs).toBe(AIM_HOLD_MS + LANDED_HOLD_MS);
+		expect(failedKey.aimMs).toBe(KEY_AIM_HOLD_MS);
+		expect(failedKey.durationMs).toBe(KEY_AIM_HOLD_MS + FAILED_HOLD_MS);
 	});
 
 	it("counts closeness from one action's end to the next one's start", () => {

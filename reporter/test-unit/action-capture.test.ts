@@ -4,6 +4,7 @@ import {
 	ActionCapture,
 	type ActionElement,
 	ActionRecorder,
+	normalizeActionKey,
 	parseServerCall,
 } from "../src/fixture/action-capture";
 
@@ -276,13 +277,145 @@ describe("ActionRecorder", () => {
 		expect(release).toHaveBeenCalledOnce();
 	});
 
-	it("ignores inputs with no point, box or element", async () => {
+	it("ignores inputs with no point, box, key, or element", async () => {
 		const recorder = new ActionRecorder(() => 1000);
 
 		recorder.input({ callId: "call@key", pageId: "page-0", method: "press" });
 		recorder.callEnded("call@key", false);
 
 		expect(await recorder.finish()).toEqual([]);
+	});
+
+	it("records key-only actions and element press actions with both box and key", async () => {
+		let now = 7000;
+		const recorder = new ActionRecorder(() => now);
+
+		recorder.input({
+			callId: "call@kbd",
+			pageId: "page-0",
+			method: "keyboardPress",
+			key: "Meta+K",
+		});
+		now = 7015;
+		recorder.callEnded("call@kbd", false);
+
+		now = 7100;
+		recorder.input({
+			callId: "call@elpress",
+			pageId: "page-0",
+			method: "press",
+			key: "Enter",
+			box: { x: 20, y: 30, width: 150, height: 32 },
+		});
+		now = 7120;
+		recorder.callEnded("call@elpress", false);
+
+		expect(await recorder.finish()).toEqual([
+			{
+				pageId: "page-0",
+				start: 7000,
+				end: 7015,
+				method: "keyboardPress",
+				key: "Meta+K",
+			},
+			{
+				pageId: "page-0",
+				start: 7100,
+				end: 7120,
+				method: "press",
+				box: { x: 20, y: 30, width: 150, height: 32 },
+				key: "Enter",
+			},
+		]);
+	});
+
+	it("tracks held modifiers per page without emitting standalone modifier down/up entries", async () => {
+		let now = 8000;
+		const recorder = new ActionRecorder(() => now);
+
+		recorder.input({
+			callId: "call@shift-down",
+			pageId: "page-0",
+			method: "keyboardDown",
+			key: "Shift",
+		});
+		recorder.callEnded("call@shift-down", false);
+
+		now = 8020;
+		recorder.input({
+			callId: "call@tab",
+			pageId: "page-0",
+			method: "keyboardPress",
+			key: "Tab",
+		});
+		now = 8030;
+		recorder.callEnded("call@tab", false);
+
+		// Another page does not inherit page-0's held Shift.
+		now = 8040;
+		recorder.input({
+			callId: "call@other-page",
+			pageId: "page-1",
+			method: "keyboardPress",
+			key: "Tab",
+		});
+		now = 8050;
+		recorder.callEnded("call@other-page", false);
+
+		// Releasing Shift stops prepending it to subsequent keys.
+		now = 8060;
+		recorder.input({
+			callId: "call@shift-up",
+			pageId: "page-0",
+			method: "keyboardUp",
+			key: "Shift",
+		});
+		recorder.callEnded("call@shift-up", false);
+
+		now = 8080;
+		recorder.input({
+			callId: "call@plain-tab",
+			pageId: "page-0",
+			method: "keyboardPress",
+			key: "Tab",
+		});
+		now = 8090;
+		recorder.callEnded("call@plain-tab", false);
+
+		expect(await recorder.finish()).toEqual([
+			{
+				pageId: "page-0",
+				start: 8020,
+				end: 8030,
+				method: "keyboardPress",
+				key: "Shift+Tab",
+			},
+			{
+				pageId: "page-1",
+				start: 8040,
+				end: 8050,
+				method: "keyboardPress",
+				key: "Tab",
+			},
+			{
+				pageId: "page-0",
+				start: 8080,
+				end: 8090,
+				method: "keyboardPress",
+				key: "Tab",
+			},
+		]);
+	});
+});
+
+describe("normalizeActionKey", () => {
+	it("resolves ControlOrMeta by platform and normalizes sided modifiers and Space", () => {
+		expect(normalizeActionKey("ControlOrMeta+K", "darwin")).toBe("Meta+K");
+		expect(normalizeActionKey("ControlOrMeta+K", "linux")).toBe("Control+K");
+		expect(normalizeActionKey("ShiftLeft+Tab", "linux")).toBe("Shift+Tab");
+		expect(normalizeActionKey(" ", "linux")).toBe("Space");
+		expect(normalizeActionKey("Control++", "linux")).toBe("Control++");
+		expect(normalizeActionKey("", "linux")).toBeUndefined();
 	});
 });
 
@@ -331,6 +464,75 @@ describe("parseServerCall", () => {
 			sdkObject,
 			point: { x: 15, y: 25 },
 			box: { x: 10, y: 20, width: 30, height: 20 },
+		});
+	});
+
+	it("extracts normalized keys for keyboard methods and never reads fill or type text", () => {
+		expect(
+			parseServerCall(
+				[
+					{
+						metadata: {
+							id: "call@key",
+							method: "keyboardPress",
+							params: { key: "ControlOrMeta+K" },
+						},
+					},
+					sdkObject,
+				],
+				"darwin",
+			),
+		).toEqual({
+			id: "call@key",
+			method: "keyboardPress",
+			internal: false,
+			failed: false,
+			sdkObject,
+			point: undefined,
+			box: undefined,
+			key: "Meta+K",
+		});
+
+		expect(
+			parseServerCall([
+				{
+					metadata: {
+						id: "call@fill",
+						method: "fill",
+						params: { value: "hunter2", key: "ignored" },
+					},
+				},
+				sdkObject,
+			]),
+		).toEqual({
+			id: "call@fill",
+			method: "fill",
+			internal: false,
+			failed: false,
+			sdkObject,
+			point: undefined,
+			box: undefined,
+		});
+
+		expect(
+			parseServerCall([
+				{
+					metadata: {
+						id: "call@type",
+						method: "keyboardType",
+						params: { text: "hunter2" },
+					},
+				},
+				sdkObject,
+			]),
+		).toEqual({
+			id: "call@type",
+			method: "keyboardType",
+			internal: false,
+			failed: false,
+			sdkObject,
+			point: undefined,
+			box: undefined,
 		});
 	});
 
@@ -385,6 +587,16 @@ describe("ActionCapture", () => {
 		);
 		await listeners[0].onAfterCall(progress, sdkObject);
 
+		const keyProgress = {
+			metadata: {
+				id: "call@2",
+				method: "keyboardPress",
+				params: { key: "Enter" },
+			},
+		};
+		await listeners[0].onBeforeInputAction(keyProgress, sdkObject);
+		await listeners[0].onAfterCall(keyProgress, sdkObject);
+
 		const result = await capture.stop();
 		expect(result).toEqual({
 			version: 1,
@@ -394,6 +606,11 @@ describe("ActionCapture", () => {
 					method: "click",
 					point: { x: 15, y: 25 },
 					box: { x: 10, y: 20, width: 30, height: 20 },
+				}),
+				expect.objectContaining({
+					pageId: "page-0",
+					method: "keyboardPress",
+					key: "Enter",
 				}),
 			],
 		});
@@ -447,8 +664,12 @@ describe("ActionCapture", () => {
 		const fill = { id: "call@fill", method: "fill" };
 		await listener!.onBeforeInputAction(element, fill);
 		await listener!.onAfterCall(element, fill);
-		// Keyboard input on the page has no element to measure.
-		const key = { id: "call@key", method: "keyboardPress" };
+		// Keyboard input on the page has no element to measure, and records its key.
+		const key = {
+			id: "call@key",
+			method: "keyboardPress",
+			params: { key: "Escape" },
+		};
 		await listener!.onBeforeInputAction({ attribution: { page } }, key);
 		await listener!.onAfterCall({ attribution: { page } }, key);
 
@@ -458,6 +679,10 @@ describe("ActionCapture", () => {
 			expect.objectContaining({
 				method: "fill",
 				box: { x: 40, y: 50, width: 200, height: 30 },
+			}),
+			expect.objectContaining({
+				method: "keyboardPress",
+				key: "Escape",
 			}),
 		]);
 		expect(dispose).toHaveBeenCalledOnce();

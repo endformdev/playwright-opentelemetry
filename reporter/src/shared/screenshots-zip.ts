@@ -83,6 +83,8 @@ export interface RecordedAction {
 	box?: ActionBox;
 	/** Where a drag started; `point` is where it ended */
 	dragFrom?: ActionPoint;
+	/** The key or chord pressed, such as "Enter", "Tab", or "Meta+K" */
+	key?: string;
 	/** The call failed */
 	failed?: true;
 }
@@ -251,7 +253,11 @@ function parseAction(value: unknown): RecordedAction | undefined {
 	}
 	const point = parsePoint(value.point);
 	const box = parseBox(value.box);
-	if (!point && !box) {
+	const key =
+		typeof value.key === "string" && value.key.length > 0
+			? value.key
+			: undefined;
+	if (!point && !box && !key) {
 		return undefined;
 	}
 	const dragFrom = parsePoint(value.dragFrom);
@@ -263,6 +269,7 @@ function parseAction(value: unknown): RecordedAction | undefined {
 		...(point ? { point } : {}),
 		...(box ? { box } : {}),
 		...(dragFrom ? { dragFrom } : {}),
+		...(key ? { key } : {}),
 		...(value.failed === true ? { failed: true } : {}),
 	};
 }

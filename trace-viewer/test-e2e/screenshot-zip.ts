@@ -24,6 +24,7 @@ interface CreateScreenshotsZipFromOffsetsOptions {
 		point?: { x: number; y: number };
 		box?: { x: number; y: number; width: number; height: number };
 		dragFrom?: { x: number; y: number };
+		key?: string;
 		failed?: true;
 	}>;
 }

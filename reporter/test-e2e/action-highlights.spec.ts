@@ -133,7 +133,7 @@ test("records a click that removes its own element", async ({
 	await expectActions(testInfo, [{ method: "click", box: dismiss }]);
 });
 
-test("records raw mouse input and leaves out the keyboard and typed values", async ({
+test("records raw mouse and keyboard presses while leaving out typed values", async ({
 	page,
 }, testInfo) => {
 	await page.setContent(`
@@ -144,16 +144,57 @@ test("records raw mouse input and leaves out the keyboard and typed values", asy
 	await page.mouse.click(300, 200);
 	await page.keyboard.press("Tab");
 	await page.locator("#secret").fill("hunter2-do-not-record");
+	await page.keyboard.type("typed-secret-do-not-record");
 	await page.locator("#secret").press("Enter");
 
 	const secret = await boxOf(page.locator("#secret"));
 	await testInfo.attach("forbidden-in-actions", {
 		body: "hunter2-do-not-record",
 	});
+	await testInfo.attach("forbidden-in-actions", {
+		body: "typed-secret-do-not-record",
+	});
 	await expectActions(testInfo, [
-		{ method: "mouseClick", point: { x: 300, y: 200 }, box: null },
-		{ method: "fill", box: secret, point: null },
-		{ method: "press", box: secret, point: null },
+		{ method: "mouseClick", point: { x: 300, y: 200 }, box: null, key: null },
+		{ method: "keyboardPress", point: null, box: null, key: "Tab" },
+		{ method: "fill", box: secret, point: null, key: null },
+		{ method: "press", box: secret, point: null, key: "Enter" },
+	]);
+});
+
+test("records keyboard chords and held modifiers", async ({
+	page,
+}, testInfo) => {
+	await page.setContent(
+		`<body style="margin:0"><div tabindex="0">Ready</div></body>`,
+	);
+
+	await page.keyboard.press("ControlOrMeta+K");
+	await page.keyboard.down("Shift");
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.up("Shift");
+	await page.keyboard.press("ArrowDown");
+
+	const primaryModifier = process.platform === "darwin" ? "Meta" : "Control";
+	await expectActions(testInfo, [
+		{
+			method: "keyboardPress",
+			point: null,
+			box: null,
+			key: `${primaryModifier}+K`,
+		},
+		{
+			method: "keyboardPress",
+			point: null,
+			box: null,
+			key: "Shift+ArrowDown",
+		},
+		{
+			method: "keyboardPress",
+			point: null,
+			box: null,
+			key: "ArrowDown",
+		},
 	]);
 });
 
