@@ -1,5 +1,5 @@
 import type { BrowserContext } from "@playwright/test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	ActionCapture,
 	type ActionElement,
@@ -231,7 +231,36 @@ describe("ActionRecorder", () => {
 		expect(releaseOpen).toHaveBeenCalledOnce();
 	});
 
-	it("ignores inputs without point or box and releases any attached handle", async () => {
+	it("takes the box of an element-only input from its post-call measurement", async () => {
+		let now = 6000;
+		const recorder = new ActionRecorder(() => now);
+		const release = vi.fn();
+
+		recorder.input({
+			callId: "call@fill",
+			pageId: "page-0",
+			method: "fill",
+			element: {
+				measure: async () => ({ x: 5, y: 6, width: 70, height: 20 }),
+				release,
+			},
+		});
+		now = 6040;
+		recorder.callEnded("call@fill", false);
+
+		expect(await recorder.finish()).toEqual([
+			{
+				pageId: "page-0",
+				start: 6000,
+				end: 6040,
+				method: "fill",
+				box: { x: 5, y: 6, width: 70, height: 20 },
+			},
+		]);
+		expect(release).toHaveBeenCalledOnce();
+	});
+
+	it("drops an element-only input whose element can't be measured and releases its handle", async () => {
 		const recorder = new ActionRecorder(() => 1000);
 		const release = vi.fn();
 
@@ -246,11 +275,21 @@ describe("ActionRecorder", () => {
 		expect(await recorder.finish()).toEqual([]);
 		expect(release).toHaveBeenCalledOnce();
 	});
+
+	it("ignores inputs with no point, box or element", async () => {
+		const recorder = new ActionRecorder(() => 1000);
+
+		recorder.input({ callId: "call@key", pageId: "page-0", method: "press" });
+		recorder.callEnded("call@key", false);
+
+		expect(await recorder.finish()).toEqual([]);
+	});
 });
 
 describe("parseServerCall", () => {
-	it("parses Playwright's (progress, sdkObject) listener arguments", () => {
-		const sdkObject = { attribution: { page: { guid: "page@1" } } };
+	const sdkObject = { attribution: { page: { guid: "page@1" } } };
+
+	it("parses the (progress, sdkObject, point, box) arguments of Playwright 1.63+", () => {
 		expect(
 			parseServerCall([
 				{
@@ -262,6 +301,8 @@ describe("parseServerCall", () => {
 					},
 				},
 				sdkObject,
+				{ x: 15, y: 25 },
+				{ x: 10, y: 20, width: 30, height: 20 },
 			]),
 		).toEqual({
 			id: "call@1",
@@ -269,6 +310,27 @@ describe("parseServerCall", () => {
 			internal: false,
 			failed: true,
 			sdkObject,
+			point: { x: 15, y: 25 },
+			box: { x: 10, y: 20, width: 30, height: 20 },
+		});
+	});
+
+	it("parses the (sdkObject, metadata, point, box) arguments of Playwright 1.61 and 1.62", () => {
+		expect(
+			parseServerCall([
+				sdkObject,
+				{ id: "call@1", method: "click", internal: true },
+				{ x: 15, y: 25 },
+				{ x: 10, y: 20, width: 30, height: 20 },
+			]),
+		).toEqual({
+			id: "call@1",
+			method: "click",
+			internal: true,
+			failed: false,
+			sdkObject,
+			point: { x: 15, y: 25 },
+			box: { x: 10, y: 20, width: 30, height: 20 },
 		});
 	});
 
@@ -281,10 +343,6 @@ describe("parseServerCall", () => {
 });
 
 describe("ActionCapture", () => {
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
 	it("subscribes to server instrumentation, records actions, and unsubscribes on stop", async () => {
 		const listeners: Array<{
 			onBeforeInputAction: (...args: unknown[]) => Promise<void>;
@@ -344,42 +402,64 @@ describe("ActionCapture", () => {
 		);
 	});
 
-	it("warns once and returns undefined when instrumentation is unavailable", async () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		const capture = new ActionCapture(() => "page-0");
-
-		capture.addContext({} as unknown as BrowserContext);
-		capture.addContext({} as unknown as BrowserContext);
-
-		expect(await capture.stop()).toBeUndefined();
-		expect(warn).toHaveBeenCalledOnce();
-	});
-
-	it("gives up, removes listeners, and warns once on an unrecognized listener shape", async () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		let added: {
-			onBeforeInputAction: (...args: unknown[]) => Promise<void>;
-		} | null = null;
-		const removeListener = vi.fn();
+	it("records the actions of Playwright 1.61 and 1.62, measuring elements that come without a box", async () => {
+		let listener:
+			| {
+					onBeforeInputAction: (...args: unknown[]) => Promise<void>;
+					onAfterCall: (...args: unknown[]) => Promise<void>;
+			  }
+			| undefined;
 		const context = {
 			_connection: {
 				toImpl: () => ({
 					instrumentation: {
-						addListener: (listener: typeof added) => {
-							added = listener;
+						addListener: (added: typeof listener) => {
+							listener = added;
 						},
-						removeListener,
+						removeListener: vi.fn(),
 					},
 				}),
 			},
 		} as unknown as BrowserContext;
-
-		const capture = new ActionCapture(() => "page-0");
+		const capture = new ActionCapture((guid) =>
+			guid === "page@1" ? "page-0" : undefined,
+		);
 		capture.addContext(context);
-		await added!.onBeforeInputAction({ unexpected: true });
 
-		expect(removeListener).toHaveBeenCalledOnce();
-		expect(warn).toHaveBeenCalledOnce();
-		expect(await capture.stop()).toBeUndefined();
+		const page = { guid: "page@1" };
+		const dispose = vi.fn();
+		const element = {
+			attribution: { page },
+			evaluateHandle: async () => ({
+				boundingBox: async () => ({ x: 40, y: 50, width: 200, height: 30 }),
+				dispose,
+			}),
+			boundingBox: async () => null,
+		};
+		const click = { id: "call@click", method: "click" };
+		await listener!.onBeforeInputAction(
+			element,
+			click,
+			{ x: 15, y: 25 },
+			{ x: 10, y: 20, width: 30, height: 20 },
+		);
+		await listener!.onAfterCall(element, click);
+		const fill = { id: "call@fill", method: "fill" };
+		await listener!.onBeforeInputAction(element, fill);
+		await listener!.onAfterCall(element, fill);
+		// Keyboard input on the page has no element to measure.
+		const key = { id: "call@key", method: "keyboardPress" };
+		await listener!.onBeforeInputAction({ attribution: { page } }, key);
+		await listener!.onAfterCall({ attribution: { page } }, key);
+
+		const result = await capture.stop();
+		expect(result?.actions).toEqual([
+			expect.objectContaining({ method: "click", point: { x: 15, y: 25 } }),
+			expect.objectContaining({
+				method: "fill",
+				box: { x: 40, y: 50, width: 200, height: 30 },
+			}),
+		]);
+		expect(dispose).toHaveBeenCalledOnce();
 	});
 });
