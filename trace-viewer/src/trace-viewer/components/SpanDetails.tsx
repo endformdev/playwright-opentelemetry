@@ -6,11 +6,15 @@ import {
 	type Span,
 	type SpanEvent,
 } from "../../trace-data-loader/exportToSpans";
-import { formatAttributeValue, formatDuration } from "../formatters";
+import {
+	formatAttributeValue,
+	formatDuration,
+	formatFullAttributeValue,
+} from "../formatters";
 import type { HoveredSpan } from "../getElementsAtTime";
 import { ArrowUpFromDot, ChevronRight } from "./icons";
 import { getSpanEventSeverity } from "./spanEventStyles";
-import { isAiSpan } from "./stepSpanStyles";
+import { extractAiSummary, isAiSpan } from "./stepSpanStyles";
 import { StepTitleText } from "./StepTitleText";
 
 export interface SpanDetailsProps {
@@ -40,8 +44,11 @@ export function SpanDetails(props: SpanDetailsProps) {
 		isErrorSpan(span) ? "#dc2626" : props.colorFn(depth, span);
 	const parentColor = () =>
 		parent ? props.colorFn(parent.depth, parent.span) : "";
-	const aiSpan = isAiSpan(span);
-	const aiSummary = aiSpan ? extractAiSummary(span.attributes) : null;
+	const aiSummaryResult = isAiSpan(span)
+		? extractAiSummary(span.attributes)
+		: null;
+	const aiSummary = aiSummaryResult?.summary ?? null;
+	const consumedAiAttributes = aiSummaryResult?.consumedKeys;
 
 	const formatAbsoluteTime = (offsetMs: number) => {
 		const absoluteMs = props.testStartTimeMs + offsetMs;
@@ -70,9 +77,7 @@ export function SpanDetails(props: SpanDetailsProps) {
 
 	const attributeEntries = () => {
 		return Object.entries(span.attributes).filter(
-			([key]) =>
-				!HEADER_ATTRIBUTES.has(key) &&
-				(!aiSpan || !AI_SUMMARY_ATTRIBUTES.has(key)),
+			([key]) => !HEADER_ATTRIBUTES.has(key) && !consumedAiAttributes?.has(key),
 		);
 	};
 
@@ -417,9 +422,9 @@ export function SpanDetails(props: SpanDetailsProps) {
 const LONG_ATTRIBUTE_LENGTH = 100;
 
 function AttributeRow(props: { attrKey: string; value: AttributeValue }) {
-	const formatted = () => formatAttributeValue(props.value);
+	const fullValue = () => formatFullAttributeValue(props.value);
 	const isBlock = () =>
-		formatted().includes("\n") || formatted().length > LONG_ATTRIBUTE_LENGTH;
+		fullValue().includes("\n") || fullValue().length > LONG_ATTRIBUTE_LENGTH;
 
 	return (
 		<Show
@@ -433,7 +438,7 @@ function AttributeRow(props: { attrKey: string; value: AttributeValue }) {
 						class="font-mono text-ink break-all"
 						title={String(props.value)}
 					>
-						{formatted()}
+						{formatAttributeValue(props.value)}
 					</span>
 				</>
 			}
@@ -442,76 +447,15 @@ function AttributeRow(props: { attrKey: string; value: AttributeValue }) {
 				<div class="text-ink-muted truncate" title={props.attrKey}>
 					{props.attrKey}:
 				</div>
-				<div class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-hairline bg-surface px-2 py-1 font-mono text-ink">
-					{formatted()}
+				<div
+					data-testid="span-attribute-block"
+					class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-hairline bg-surface px-2 py-1 font-mono text-ink"
+				>
+					{fullValue()}
 				</div>
 			</div>
 		</Show>
 	);
-}
-
-interface AiSummary {
-	agent?: string;
-	turn?: number;
-	model?: string;
-	tokens?: string;
-	finishReason?: string;
-	decision?: string;
-	reasoning?: string;
-}
-
-function extractAiSummary(
-	attributes: Record<string, AttributeValue>,
-): AiSummary | null {
-	const agent = stringAttr(attributes["agent.name"]);
-	const turn = numberAttr(attributes["agent.turn"]);
-	const model = stringAttr(attributes["ai.model"]);
-	const inputTokens = numberAttr(attributes["ai.tokens.input"]);
-	const outputTokens = numberAttr(attributes["ai.tokens.output"]);
-	const finishReason = stringAttr(attributes["ai.finish_reason"]);
-	const decision = stringAttr(attributes["agent.decision"]);
-	const reasoning = stringAttr(attributes["ai.reasoning"]);
-
-	const tokenParts: string[] = [];
-	if (inputTokens !== undefined) {
-		tokenParts.push(`${inputTokens.toLocaleString("en-US")} in`);
-	}
-	if (outputTokens !== undefined) {
-		tokenParts.push(`${outputTokens.toLocaleString("en-US")} out`);
-	}
-	const tokens = tokenParts.length > 0 ? tokenParts.join(" / ") : undefined;
-
-	if (
-		!agent &&
-		turn === undefined &&
-		!model &&
-		!tokens &&
-		!finishReason &&
-		!decision &&
-		!reasoning
-	) {
-		return null;
-	}
-
-	return {
-		agent,
-		turn,
-		model,
-		tokens,
-		finishReason,
-		decision,
-		reasoning,
-	};
-}
-
-function stringAttr(value: AttributeValue | undefined): string | undefined {
-	return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function numberAttr(value: AttributeValue | undefined): number | undefined {
-	return typeof value === "number" && Number.isFinite(value)
-		? value
-		: undefined;
 }
 
 /** Shown in the card header, so left out of the attribute list */
@@ -519,18 +463,6 @@ const HEADER_ATTRIBUTES = new Set([
 	"test.step.title",
 	"test.step.subtitle",
 	"test.case.title",
-]);
-
-/** Shown in the AI summary section, so left out of the raw attribute list */
-const AI_SUMMARY_ATTRIBUTES = new Set([
-	"agent.name",
-	"agent.turn",
-	"agent.decision",
-	"ai.model",
-	"ai.tokens.input",
-	"ai.tokens.output",
-	"ai.finish_reason",
-	"ai.reasoning",
 ]);
 
 function eventMessage(event: SpanEvent): string | undefined {

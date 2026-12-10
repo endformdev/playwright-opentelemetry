@@ -1,5 +1,8 @@
 import { generateSpanId, traceparentHeader } from "../shared/otel";
-import { registerPlaywrightOtelRuntime } from "./custom-spans";
+import {
+	finishOpenCustomSpans,
+	registerPlaywrightOtelRuntime,
+} from "./custom-spans";
 import type { FixtureSpan, TestTraceContext } from "./trace-context";
 import { getWorkerTraceState } from "./worker-trace-state";
 
@@ -28,6 +31,7 @@ export function runWithTestFetchCapture<T>(
 		try {
 			return await callback();
 		} finally {
+			finishOpenCustomSpans(traceContext);
 			state.activeTraceContext = previous.activeTraceContext;
 			state.propagateTraceHeaders = previous.propagateTraceHeaders;
 		}
@@ -77,7 +81,10 @@ const patchedFetch: typeof fetch = async (input, init) => {
 	// The span's ID goes out with the request, so the spans of the service
 	// that answers become its children.
 	const spanId = generateSpanId();
-	const parentSpanId = scope?.parentSpanId ?? traceContext.rootSpanId;
+	const parentSpanId =
+		scope?.traceId === traceContext.traceId && scope.parentSpanId
+			? scope.parentSpanId
+			: traceContext.rootSpanId;
 	const sentInit = state.propagateTraceHeaders
 		? withTraceparent(
 				input,

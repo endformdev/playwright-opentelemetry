@@ -26,3 +26,50 @@ Tests can still use `page.screencast` themselves. To turn screenshots (and actio
 
 > [!NOTE]
 > On Playwright versions before 1.61, screenshots are read from Playwright's trace instead, so keep Playwright's trace screenshots on (for example `trace: "on"`). Action highlights require Playwright 1.63 or newer running an in-process browser; with older versions or remote browsers, screenshots are still captured without action highlights.
+
+## Custom spans and fetch capture scoping
+
+Use `withSpan` from `playwright-opentelemetry/fixture` to record custom OpenTelemetry spans from test or helper code, and `withoutFetchCapture` (or `{ captureFetch: false }`) to exclude third-party `fetch` calls from automatic HTTP span capture and `traceparent` propagation:
+
+```ts
+import {
+	test,
+	withSpan,
+	withoutFetchCapture,
+} from "playwright-opentelemetry/fixture";
+
+test("places an order", async () => {
+	await withSpan(
+		"Model thinking",
+		async (span) => {
+			span.setAttributes({
+				"agent.name": "assistant",
+				"ai.model": "claude-sonnet-4-5",
+			});
+			span.addEvent("agent.tool_call", { "agent.tool.name": "run" });
+			// Third-party fetch calls inside captureFetch: false are not captured or given traceparent.
+			await fetch("https://llm.example/v1/messages", { method: "POST" });
+		},
+		{ kind: "client", captureFetch: false },
+	);
+
+	await withoutFetchCapture(async () => {
+		await fetch("https://telemetry.example/ping");
+	});
+});
+```
+
+- Outside an active test trace, `withSpan` runs the callback with a no-op span handle and returns its result.
+- Nested `withSpan` calls and captured `fetch` calls inside `withSpan` (when `captureFetch` is enabled) become children of the enclosing custom span. Top-level custom spans attach to the test root span (not an enclosing `test.step`, because step spans are created in the reporter process).
+- Any custom span still open when a test ends or times out is finalized with an error status before fixture spans are flushed.
+
+### Zero-dependency library integration
+
+Libraries running inside a Playwright worker can use the same primitives without depending on `playwright-opentelemetry` by reading `globalThis[Symbol.for("playwright-opentelemetry.runtime")]`:
+
+```ts
+const runtime = globalThis[Symbol.for("playwright-opentelemetry.runtime")];
+// { version: 1, withSpan, withoutFetchCapture }
+```
+
+Additive changes to the runtime contract keep `version: 1`; breaking changes increment `version`. Registration never overwrites an existing runtime with `version >= 1`.

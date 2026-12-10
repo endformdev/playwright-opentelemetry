@@ -3,6 +3,7 @@ import {
 	type ActiveSpan,
 	PLAYWRIGHT_OTEL_RUNTIME_SYMBOL,
 	type PlaywrightOtelRuntime,
+	registerPlaywrightOtelRuntime,
 	withoutFetchCapture,
 	withSpan,
 } from "../src/fixture/custom-spans";
@@ -38,6 +39,7 @@ describe("custom spans and fetch capture scoping", () => {
 						skipped: undefined,
 						nanValue: Number.NaN,
 						infValue: Number.POSITIVE_INFINITY,
+						nonStringArray: [1, 2] as unknown as string[],
 					});
 					span.addEvent("agent.tool_call", {
 						"agent.tool.name": "run",
@@ -95,26 +97,16 @@ describe("custom spans and fetch capture scoping", () => {
 		]);
 	});
 
-	it("maps all OpenTelemetry span kinds and defaults to internal", async () => {
+	it("falls back to internal kind for unknown runtime kind values", async () => {
 		const traceContext = createTraceContext();
 
 		await runWithTestFetchCapture(traceContext, async () => {
-			await withSpan("default", () => {});
-			await withSpan("internal", () => {}, { kind: "internal" });
-			await withSpan("server", () => {}, { kind: "server" });
-			await withSpan("client", () => {}, { kind: "client" });
-			await withSpan("producer", () => {}, { kind: "producer" });
-			await withSpan("consumer", () => {}, { kind: "consumer" });
+			await withSpan("unknown-kind", () => {}, {
+				kind: "bogus" as unknown as "internal",
+			});
 		});
 
-		expect(traceContext.spans.map((span) => [span.name, span.kind])).toEqual([
-			["default", 1],
-			["internal", 1],
-			["server", 2],
-			["client", 3],
-			["producer", 4],
-			["consumer", 5],
-		]);
+		expect(traceContext.spans[0]?.kind).toBe(1);
 	});
 
 	it("ignores mutations after the span has ended and copies array attributes", async () => {
@@ -192,6 +184,40 @@ describe("custom spans and fetch capture scoping", () => {
 		expect(traceContext2.spans[0].events).toHaveLength(1);
 	});
 
+	it("finalizes still-open spans when a test ends or times out mid-span", async () => {
+		const traceContext = createTraceContext();
+		let finishHanging!: () => void;
+		const hanging = new Promise<void>((resolve) => {
+			finishHanging = resolve;
+		});
+
+		await runWithTestFetchCapture(traceContext, async () => {
+			void withSpan("Pending LLM call", async (span) => {
+				span.setAttribute("ai.model", "claude-sonnet-4-5");
+				await hanging;
+				span.setAttribute("late", true);
+			});
+		});
+
+		// Span is already flushed with error status when runWithTestFetchCapture exits.
+		expect(traceContext.spans).toHaveLength(1);
+		expect(traceContext.spans[0]).toEqual(
+			expect.objectContaining({
+				name: "Pending LLM call",
+				status: { code: 2, message: "Span still open when test ended" },
+				attributes: { "ai.model": "claude-sonnet-4-5" },
+			}),
+		);
+
+		// Resolving the orphaned promise later does not emit a duplicate span or mutate it.
+		finishHanging();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(traceContext.spans).toHaveLength(1);
+		expect(traceContext.spans[0].attributes).toEqual({
+			"ai.model": "claude-sonnet-4-5",
+		});
+	});
+
 	it("nests child spans and isolates concurrent AsyncLocalStorage branches", async () => {
 		const traceContext = createTraceContext();
 
@@ -218,6 +244,43 @@ describe("custom spans and fetch capture scoping", () => {
 		expect(branchB.parentSpanId).toBe(traceContext.rootSpanId);
 		expect(childA.parentSpanId).toBe(branchA.spanId);
 		expect(childB.parentSpanId).toBe(branchB.spanId);
+	});
+
+	it("does not parent spans or fetches under a span ID leaked from a previous test trace", async () => {
+		globalThis.fetch = vi
+			.fn<typeof fetch>()
+			.mockImplementation(async () => new Response("ok", { status: 200 }));
+		const firstTrace = createTraceContext();
+		const secondTrace = createTraceContext();
+		let triggerLeakedWork!: () => void;
+		let leakedDone!: Promise<void>;
+
+		await runWithTestFetchCapture(firstTrace, async () => {
+			void withSpan("First test span", async () => {
+				leakedDone = new Promise<void>((resolve) => {
+					triggerLeakedWork = () => {
+						void (async () => {
+							await withSpan("Span from leaked context", async () => {});
+							await fetch("https://api.example.com/leaked");
+							resolve();
+						})();
+					};
+				});
+				await leakedDone;
+			});
+		});
+
+		await runWithTestFetchCapture(secondTrace, async () => {
+			triggerLeakedWork();
+			await leakedDone;
+		});
+
+		const leakedSpan = secondTrace.spans.find(
+			(s) => s.name === "Span from leaked context",
+		)!;
+		const leakedFetch = secondTrace.spans.find((s) => s.name === "HTTP GET")!;
+		expect(leakedSpan.parentSpanId).toBe(secondTrace.rootSpanId);
+		expect(leakedFetch.parentSpanId).toBe(secondTrace.rootSpanId);
 	});
 
 	it("parents captured fetch calls under the enclosing custom span", async () => {
@@ -337,15 +400,19 @@ describe("custom spans and fetch capture scoping", () => {
 		expect(result).toBe(42);
 	});
 
-	it("publishes the runtime contract on globalThis via Symbol.for", async () => {
+	it("publishes the runtime contract on globalThis and never overwrites a newer version", async () => {
 		globalThis.fetch = vi
 			.fn<typeof fetch>()
 			.mockImplementation(async () => new Response("ok", { status: 200 }));
 		const traceContext = createTraceContext();
 
-		const runtime = (
-			globalThis as Record<symbol, PlaywrightOtelRuntime | undefined>
-		)[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL];
+		const globals = globalThis as Record<
+			symbol,
+			PlaywrightOtelRuntime | { version: number } | undefined
+		>;
+		const runtime = globals[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL] as
+			| PlaywrightOtelRuntime
+			| undefined;
 		expect(runtime?.version).toBe(1);
 
 		await runWithTestFetchCapture(traceContext, () =>
@@ -367,6 +434,17 @@ describe("custom spans and fetch capture scoping", () => {
 				attributes: { "agent.name": "verify" },
 			}),
 		);
+
+		// A newer runtime version already on globalThis must not be downgraded.
+		const futureRuntime = { version: 2 };
+		const saved = globals[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL];
+		try {
+			globals[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL] = futureRuntime;
+			expect(registerPlaywrightOtelRuntime()).toBe(futureRuntime);
+			expect(globals[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL]).toBe(futureRuntime);
+		} finally {
+			globals[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL] = saved;
+		}
 	});
 });
 

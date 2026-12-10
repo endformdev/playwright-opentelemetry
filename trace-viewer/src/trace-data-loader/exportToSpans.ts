@@ -243,12 +243,15 @@ function extractTitles(
 	) {
 		return splitLegacyStepTitle(title) ?? { title };
 	}
-	const agentDecision = attrs["agent.decision"];
-	if (typeof agentDecision === "string" && agentDecision.length > 0) {
+	const agentDecision = formatSingleLineSubtitle(attrs["agent.decision"]);
+	if (agentDecision) {
 		return { title, subtitle: agentDecision };
 	}
-	const aiModel = attrs["ai.model"];
-	if (typeof aiModel === "string" && aiModel.length > 0) {
+	const aiModel =
+		formatSingleLineSubtitle(attrs["ai.model"]) ??
+		formatSingleLineSubtitle(attrs["gen_ai.response.model"]) ??
+		formatSingleLineSubtitle(attrs["gen_ai.request.model"]);
+	if (aiModel) {
 		return { title, subtitle: aiModel };
 	}
 	return { title };
@@ -258,4 +261,19 @@ function nanoToMs(nanoStr: string): number {
 	// Use BigInt for precision, then convert to number for ms
 	const nanos = BigInt(nanoStr);
 	return Number(nanos / BigInt(1_000_000));
+}
+
+const MAX_SUBTITLE_LENGTH = 80;
+
+function formatSingleLineSubtitle(
+	value: AttributeValue | undefined,
+): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const firstLine = value
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.find((line) => line.length > 0);
+	if (!firstLine) return undefined;
+	if (firstLine.length <= MAX_SUBTITLE_LENGTH) return firstLine;
+	return `${firstLine.slice(0, MAX_SUBTITLE_LENGTH - 1)}…`;
 }

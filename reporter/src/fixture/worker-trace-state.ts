@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { TestTraceContext } from "./trace-context";
 
 export interface ExecutionScope {
+	traceId?: string;
 	parentSpanId?: string;
 	captureFetch?: boolean;
 }
@@ -12,8 +13,11 @@ export interface WorkerTraceState {
 	originalFetch: typeof fetch | undefined;
 	patchedFetch: typeof fetch | undefined;
 	scopeStorage: AsyncLocalStorage<ExecutionScope>;
+	openSpanFinalizers: WeakMap<TestTraceContext, Set<() => void>>;
 }
 
+// Bump the `.v1` suffix whenever `WorkerTraceState`'s shape changes so
+// multiple package versions loaded in one worker never corrupt each other.
 const WORKER_STATE_SYMBOL = Symbol.for(
 	"playwright-opentelemetry.worker-state.v1",
 );
@@ -32,6 +36,7 @@ export function getWorkerTraceState(): WorkerTraceState {
 			originalFetch: undefined,
 			patchedFetch: undefined,
 			scopeStorage: new AsyncLocalStorage<ExecutionScope>(),
+			openSpanFinalizers: new WeakMap(),
 		};
 		globalObject[WORKER_STATE_SYMBOL] = state;
 	}

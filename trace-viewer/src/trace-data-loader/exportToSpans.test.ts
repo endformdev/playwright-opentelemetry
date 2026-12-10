@@ -107,6 +107,30 @@ describe("otlpSpanToSpan", () => {
 		expect(
 			otlpSpanToSpan(withExplicitSubtitle, 0, "playwright-tests").subtitle,
 		).toBe("explicit");
+
+		const withMultilineDecision = createOtlpSpan({
+			name: "Model thinking",
+			attributes: [
+				{
+					key: "agent.decision",
+					value: { stringValue: "  " + "x".repeat(100) + "\nsecond line" },
+				},
+			],
+		});
+		const multilineSubtitle = otlpSpanToSpan(
+			withMultilineDecision,
+			0,
+			"playwright-tests",
+		).subtitle;
+		expect(multilineSubtitle).toBe("x".repeat(79) + "…");
+
+		const withGenAiModel = createOtlpSpan({
+			name: "chat",
+			attributes: [
+				{ key: "gen_ai.request.model", value: { stringValue: "gpt-5" } },
+			],
+		});
+		expect(otlpSpanToSpan(withGenAiModel, 0, "backend").subtitle).toBe("gpt-5");
 	});
 
 	it("extracts title from test.step.title attribute", () => {

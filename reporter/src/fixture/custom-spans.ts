@@ -3,6 +3,7 @@ import {
 	type SpanAttributeValue,
 	type SpanEvent,
 } from "../shared/otel";
+import type { TestTraceContext } from "./trace-context";
 import { getWorkerTraceState } from "./worker-trace-state";
 
 const SPAN_KIND_NUMBERS: Record<SpanKindName, number> = {
@@ -60,6 +61,15 @@ export interface ActiveSpan {
 	setStatus(status: SpanStatusInput): void;
 }
 
+/**
+ * Global runtime contract published on
+ * `globalThis[Symbol.for("playwright-opentelemetry.runtime")]`.
+ *
+ * Versioning rules:
+ * - Additive changes keep `version: 1`.
+ * - Breaking changes bump `version`.
+ * - Registration never overwrites an existing runtime with `version >= 1`.
+ */
 export interface PlaywrightOtelRuntime {
 	readonly version: 1;
 	readonly withSpan: typeof withSpan;
@@ -67,7 +77,7 @@ export interface PlaywrightOtelRuntime {
 }
 
 type GlobalWithRuntime = typeof globalThis & {
-	[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL]?: PlaywrightOtelRuntime;
+	[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL]?: { readonly version?: unknown };
 };
 
 const NOOP_SPAN: ActiveSpan = Object.freeze({
@@ -97,6 +107,7 @@ export async function withSpan<T>(
 		if (options?.captureFetch !== undefined) {
 			return await state.scopeStorage.run(
 				{
+					traceId: outerScope?.traceId,
 					parentSpanId: outerScope?.parentSpanId,
 					captureFetch: options.captureFetch,
 				},
@@ -106,12 +117,17 @@ export async function withSpan<T>(
 		return await fn(NOOP_SPAN);
 	}
 
-	const parentSpanId = outerScope?.parentSpanId ?? traceContext.rootSpanId;
+	const parentSpanId =
+		outerScope?.traceId === traceContext.traceId && outerScope.parentSpanId
+			? outerScope.parentSpanId
+			: traceContext.rootSpanId;
 	const captureFetch =
 		options?.captureFetch ?? outerScope?.captureFetch ?? true;
 	const spanId = generateSpanId();
 	const startTime = new Date();
-	const kind = SPAN_KIND_NUMBERS[options?.kind ?? "internal"];
+	const kind =
+		SPAN_KIND_NUMBERS[options?.kind ?? "internal"] ??
+		SPAN_KIND_NUMBERS.internal;
 
 	let spanName = name;
 	const attributes: Record<string, SpanAttributeValue> = {};
@@ -171,25 +187,16 @@ export async function withSpan<T>(
 		},
 	};
 
-	try {
-		return await state.scopeStorage.run(
-			{ parentSpanId: spanId, captureFetch },
-			() => fn(activeSpan),
-		);
-	} catch (error) {
-		if (!recordedErrors.has(error)) {
-			activeSpan.recordException(error);
-		}
-		if (status.code === SPAN_STATUS_CODE_UNSET) {
-			const message = errorMessage(error);
+	const finalize = (abandoned: boolean) => {
+		if (ended) return;
+		ended = true;
+		openSpans.delete(finalizeOnTeardown);
+		if (abandoned && status.code === SPAN_STATUS_CODE_UNSET) {
 			status = {
 				code: SPAN_STATUS_CODE_ERROR,
-				...(message !== undefined ? { message } : {}),
+				message: "Span still open when test ended",
 			};
 		}
-		throw error;
-	} finally {
-		ended = true;
 		traceContext.addSpan({
 			traceId: traceContext.traceId,
 			spanId,
@@ -202,7 +209,52 @@ export async function withSpan<T>(
 			attributes,
 			events,
 		});
+	};
+
+	const finalizeOnTeardown = () => finalize(true);
+	let openSpans = state.openSpanFinalizers.get(traceContext);
+	if (!openSpans) {
+		openSpans = new Set();
+		state.openSpanFinalizers.set(traceContext, openSpans);
 	}
+	openSpans.add(finalizeOnTeardown);
+
+	try {
+		return await state.scopeStorage.run(
+			{ traceId: traceContext.traceId, parentSpanId: spanId, captureFetch },
+			() => fn(activeSpan),
+		);
+	} catch (error) {
+		if (!ended) {
+			if (!recordedErrors.has(error)) {
+				activeSpan.recordException(error);
+			}
+			if (status.code === SPAN_STATUS_CODE_UNSET) {
+				const message = errorMessage(error);
+				status = {
+					code: SPAN_STATUS_CODE_ERROR,
+					...(message !== undefined ? { message } : {}),
+				};
+			}
+		}
+		throw error;
+	} finally {
+		finalize(false);
+	}
+}
+
+/**
+ * Ends any custom spans still open when a test ends or times out, so they are
+ * included when fixture spans are flushed.
+ */
+export function finishOpenCustomSpans(traceContext: TestTraceContext): void {
+	const state = getWorkerTraceState();
+	const openSpans = state.openSpanFinalizers.get(traceContext);
+	if (!openSpans) return;
+	for (const finalize of [...openSpans]) {
+		finalize();
+	}
+	state.openSpanFinalizers.delete(traceContext);
 }
 
 /**
@@ -214,6 +266,7 @@ export function withoutFetchCapture<T>(fn: () => T): T {
 	const outerScope = state.scopeStorage.getStore();
 	return state.scopeStorage.run(
 		{
+			traceId: outerScope?.traceId,
 			parentSpanId: outerScope?.parentSpanId,
 			captureFetch: false,
 		},
@@ -224,13 +277,18 @@ export function withoutFetchCapture<T>(fn: () => T): T {
 /**
  * Publishes the runtime primitives on `globalThis` so libraries running in the
  * same Playwright worker can emit spans or suppress fetch capture without a
- * runtime dependency on `playwright-opentelemetry`.
+ * runtime dependency on `playwright-opentelemetry`. Never overwrites an
+ * existing runtime with `version >= 1`.
  */
 export function registerPlaywrightOtelRuntime(): PlaywrightOtelRuntime {
 	const globalObject = globalThis as GlobalWithRuntime;
 	const existing = globalObject[PLAYWRIGHT_OTEL_RUNTIME_SYMBOL];
-	if (existing && existing.version === 1) {
-		return existing;
+	if (
+		existing &&
+		typeof existing.version === "number" &&
+		existing.version >= 1
+	) {
+		return existing as PlaywrightOtelRuntime;
 	}
 	const runtime: PlaywrightOtelRuntime = Object.freeze({
 		version: 1,
@@ -270,10 +328,11 @@ function setSanitizedAttribute(
 		}
 		return;
 	}
-	if (Array.isArray(value)) {
-		target[key] = value.filter(
-			(item): item is string => typeof item === "string",
-		);
+	if (
+		Array.isArray(value) &&
+		value.every((item): item is string => typeof item === "string")
+	) {
+		target[key] = [...value];
 	}
 }
 
