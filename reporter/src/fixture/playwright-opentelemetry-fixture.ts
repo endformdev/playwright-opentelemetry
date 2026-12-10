@@ -287,23 +287,26 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 
 			// Keep the response until the request ends so capture has its final timing.
 			const pendingRequests = new Map<Request, Response>();
-			const captures: Promise<void>[] = [];
+			const inFlightCaptures = new Set<Promise<void>>();
 
 			const capture = (request: Request, response: Response) => {
-				captures.push(
-					fixtureCaptureRequestResponse({
-						request,
-						response,
-						traceContext: testTraceContext,
-					}).catch(() => {
+				const pending = fixtureCaptureRequestResponse({
+					request,
+					response,
+					traceContext: testTraceContext,
+				})
+					.catch(() => {
 						// Capture can race with page teardown; never fail the test on it.
-					}),
-				);
+					})
+					.finally(() => {
+						inFlightCaptures.delete(pending);
+					});
+				inFlightCaptures.add(pending);
 			};
 
-			page.on("response", (response) => {
+			const onResponse = (response: Response) => {
 				pendingRequests.set(response.request(), response);
-			});
+			};
 
 			const captureCompletedRequest = (request: Request) => {
 				const response = pendingRequests.get(request);
@@ -316,6 +319,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				capture(request, response);
 			};
 
+			page.on("response", onResponse);
 			page.on("requestfinished", captureCompletedRequest);
 			// Browsers can reject a script after receiving an HTTP error response.
 			page.on("requestfailed", captureCompletedRequest);
@@ -323,12 +327,43 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			try {
 				await use(page);
 			} finally {
+				page.off("response", onResponse);
+				page.off("requestfinished", captureCompletedRequest);
+				page.off("requestfailed", captureCompletedRequest);
 				for (const [request, response] of pendingRequests) {
 					pendingRequests.delete(request);
 					capture(request, response);
 				}
-				await Promise.all(captures);
+				if (inFlightCaptures.size > 0) {
+					await waitForSettledWithTimeout(
+						inFlightCaptures,
+						PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
+					);
+				}
 			}
 		},
+	});
+}
+
+/**
+ * Max time the `page` fixture waits during teardown for in-flight network
+ * captures to finish before letting Playwright close the page and allowing
+ * `browserPageTracker` and `testTraceContext` to flush spans.
+ */
+export const PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS = 500;
+
+export function waitForSettledWithTimeout(
+	pending: Iterable<Promise<void>>,
+	timeoutMs: number,
+): Promise<void> {
+	let timeout: NodeJS.Timeout | undefined;
+	return Promise.race([
+		Promise.all(pending).then(() => {}),
+		new Promise<void>((resolve) => {
+			timeout = setTimeout(resolve, timeoutMs);
+			timeout.unref();
+		}),
+	]).finally(() => {
+		clearTimeout(timeout);
 	});
 }

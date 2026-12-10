@@ -230,6 +230,15 @@ const PREFETCH_REQUEST_HEADERS = [
 ] as const;
 
 /**
+ * Max time to wait for `request.allHeaders()` when checking GET requests for
+ * browser-added prefetch headers such as `sec-purpose`. In Chromium,
+ * `allHeaders()` can remain pending until page closure if CDP never delivers a
+ * matching `Network.requestWillBeSentExtraInfo` event (for example on
+ * multi-hop redirects), which would otherwise deadlock page teardown.
+ */
+export const REQUEST_ALL_HEADERS_TIMEOUT_MS = 100;
+
+/**
  * Captures request/response data and stores the complete network span in the
  * current test trace context. Called after the request has completed.
  *
@@ -276,14 +285,14 @@ export async function fixtureCaptureRequestResponse({
 		statusCodeValue = SPAN_STATUS_CODE_ERROR;
 	}
 
-	// Response events can outlive page teardown, so reading headers can fail;
-	// resource detection then falls back to the URL.
-	const [requestHeaders, responseHeaders] = await Promise.all([
-		readAllHeaders(request),
-		readAllHeaders(response),
-	]);
-	const contentType = responseHeaders?.["content-type"] ?? null;
-	const cacheControl = responseHeaders?.["cache-control"];
+	// Read response headers synchronously: `content-type` and `cache-control`
+	// are already on `response.headers()` without waiting on CDP *ExtraInfo.
+	// Request headers only need `allHeaders()` on GETs without `sec-purpose`
+	// in provisional headers (since browsers add `sec-purpose` outside Blink).
+	const responseHeaders = readSyncHeaders(response);
+	const requestHeaders = await readRequestHeaders(request, method);
+	const contentType = normalizeHeaderValue(responseHeaders?.["content-type"]);
+	const cacheControl = normalizeHeaderValue(responseHeaders?.["cache-control"]);
 
 	// Prefer Playwright's resource type when it gives a specific classification;
 	// fall back to Content-Type / URL detection for "other".
@@ -316,7 +325,7 @@ export async function fixtureCaptureRequestResponse({
 		attributes["http.response.header.cache-control"] = [cacheControl];
 	}
 	for (const name of PREFETCH_REQUEST_HEADERS) {
-		const value = requestHeaders?.[name];
+		const value = normalizeHeaderValue(requestHeaders?.[name]);
 		if (value) {
 			attributes[`http.request.header.${name}`] = [value];
 		}
@@ -345,12 +354,60 @@ export async function fixtureCaptureRequestResponse({
 	traceContext.addSpan(networkSpan);
 }
 
-async function readAllHeaders(
+function readSyncHeaders(
 	message: Request | Response,
-): Promise<Record<string, string> | null> {
+): Record<string, string> | null {
 	try {
-		return await message.allHeaders();
+		return typeof message.headers === "function" ? message.headers() : null;
 	} catch {
 		return null;
 	}
+}
+
+async function readRequestHeaders(
+	request: Request,
+	method: string,
+): Promise<Record<string, string> | null> {
+	const syncHeaders = readSyncHeaders(request);
+	if (method.toUpperCase() !== "GET" || syncHeaders?.["sec-purpose"]) {
+		return syncHeaders;
+	}
+
+	const allHeaders = await readAllHeadersWithTimeout(
+		request,
+		REQUEST_ALL_HEADERS_TIMEOUT_MS,
+	);
+	return allHeaders ?? syncHeaders;
+}
+
+function readAllHeadersWithTimeout(
+	request: Request,
+	timeoutMs: number,
+): Promise<Record<string, string> | null> {
+	// Attach a rejection handler directly so a late page-close rejection after
+	// a timeout never becomes an unhandled promise rejection.
+	let allHeadersPromise: Promise<Record<string, string> | null>;
+	try {
+		allHeadersPromise = request.allHeaders().catch(() => null);
+	} catch {
+		return Promise.resolve(null);
+	}
+
+	let timeout: NodeJS.Timeout | undefined;
+	const timeoutPromise = new Promise<null>((resolve) => {
+		timeout = setTimeout(() => resolve(null), timeoutMs);
+		timeout.unref();
+	});
+
+	return Promise.race([allHeadersPromise, timeoutPromise]).finally(() => {
+		clearTimeout(timeout);
+	});
+}
+
+function normalizeHeaderValue(value: string | undefined): string | null {
+	if (!value) {
+		return null;
+	}
+	// Chromium joins duplicate headers in provisional CDP headers with "\n".
+	return value.replace(/\r?\n/g, ", ");
 }
