@@ -12,7 +12,8 @@ import {
 	getResourceIcon,
 	getResourceType,
 } from "./browserSpanStyles";
-import { getStepTimelineColor } from "./stepSpanStyles";
+import { Sparkles } from "./icons";
+import { getStepTimelineColor, isAiSpan } from "./stepSpanStyles";
 
 export type TimelinePanelId = "steps" | "browser" | "external";
 
@@ -88,6 +89,9 @@ export const TIMELINE_PANELS: TimelinePanelDefinition[] = [
 				name: span.title,
 				subtitle: span.subtitle,
 				color: getStepTimelineColor(span, depths().get(span.id) ?? 0),
+				icon: isAiSpan(span) ? (
+					<Sparkles size={12} class="flex-shrink-0" />
+				) : undefined,
 			});
 		},
 	},

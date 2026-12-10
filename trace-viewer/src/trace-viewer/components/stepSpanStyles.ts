@@ -2,6 +2,7 @@ import type { Span } from "../../trace-data-loader/exportToSpans";
 import { getResourceColor, getResourceType } from "./browserResourceStyles";
 
 export const NON_PLAYWRIGHT_STEP_COLOR = getResourceColor("other");
+export const AI_SPAN_COLOR = "#0f766e";
 
 /**
  * A clearly different hue for each depth, so nesting reads at a glance: blue
@@ -26,9 +27,17 @@ export function isPlaywrightStepSpan(span: Pick<Span, "name">): boolean {
 	);
 }
 
+export function isAiSpan(span: Pick<Span, "attributes">): boolean {
+	return "ai.model" in span.attributes || "agent.name" in span.attributes;
+}
+
 export function getStepTimelineColor(span: Span, depth: number): string {
 	if (isPlaywrightStepSpan(span)) {
 		return getStepDepthColor(depth);
+	}
+
+	if (isAiSpan(span)) {
+		return AI_SPAN_COLOR;
 	}
 
 	const resourceType = getResourceType(span);

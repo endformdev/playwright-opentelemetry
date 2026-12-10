@@ -76,6 +76,39 @@ describe("otlpSpanToSpan", () => {
 		); // defaults to internal
 	});
 
+	it("derives subtitle from agent.decision or ai.model when test.step.subtitle is absent", () => {
+		const withDecision = createOtlpSpan({
+			name: "Model thinking",
+			attributes: [
+				{ key: "agent.decision", value: { stringValue: "run" } },
+				{ key: "ai.model", value: { stringValue: "claude-sonnet-4-5" } },
+			],
+		});
+		const withModelOnly = createOtlpSpan({
+			name: "Model thinking",
+			attributes: [
+				{ key: "ai.model", value: { stringValue: "claude-sonnet-4-5" } },
+			],
+		});
+		const withExplicitSubtitle = createOtlpSpan({
+			name: "Model thinking",
+			attributes: [
+				{ key: "test.step.subtitle", value: { stringValue: "explicit" } },
+				{ key: "agent.decision", value: { stringValue: "run" } },
+			],
+		});
+
+		expect(otlpSpanToSpan(withDecision, 0, "playwright-tests").subtitle).toBe(
+			"run",
+		);
+		expect(otlpSpanToSpan(withModelOnly, 0, "playwright-tests").subtitle).toBe(
+			"claude-sonnet-4-5",
+		);
+		expect(
+			otlpSpanToSpan(withExplicitSubtitle, 0, "playwright-tests").subtitle,
+		).toBe("explicit");
+	});
+
 	it("extracts title from test.step.title attribute", () => {
 		const span = createOtlpSpan({
 			name: "playwright.test.step",

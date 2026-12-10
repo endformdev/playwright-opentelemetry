@@ -21,7 +21,8 @@ import {
 	getResourceType,
 } from "./browserSpanStyles";
 import { SpanDetails } from "./SpanDetails";
-import { getStepTimelineColor } from "./stepSpanStyles";
+import { Sparkles } from "./icons";
+import { getStepTimelineColor, isAiSpan } from "./stepSpanStyles";
 
 const FOCUSED_ELEMENT_TOP_OFFSET_PX = 16;
 
@@ -250,6 +251,11 @@ export function DetailsPanel(props: DetailsPanelProps) {
 												isExpanded={isSpanExpanded(hoveredSpan.span.id)}
 												onToggleExpanded={() =>
 													toggleSpanExpanded(hoveredSpan.span.id)
+												}
+												icon={
+													isAiSpan(hoveredSpan.span) ? (
+														<Sparkles size={15} class="flex-shrink-0" />
+													) : undefined
 												}
 												onNavigateToSpan={props.onNavigateToSpan}
 											/>

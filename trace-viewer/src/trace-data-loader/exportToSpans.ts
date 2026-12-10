@@ -243,6 +243,14 @@ function extractTitles(
 	) {
 		return splitLegacyStepTitle(title) ?? { title };
 	}
+	const agentDecision = attrs["agent.decision"];
+	if (typeof agentDecision === "string" && agentDecision.length > 0) {
+		return { title, subtitle: agentDecision };
+	}
+	const aiModel = attrs["ai.model"];
+	if (typeof aiModel === "string" && aiModel.length > 0) {
+		return { title, subtitle: aiModel };
+	}
 	return { title };
 }
 

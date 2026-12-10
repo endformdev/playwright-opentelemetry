@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Span } from "../../trace-data-loader/exportToSpans";
 import {
+	AI_SPAN_COLOR,
 	getStepDepthColor,
 	getStepTimelineColor,
+	isAiSpan,
 	isPlaywrightStepSpan,
 	NON_PLAYWRIGHT_STEP_COLOR,
 } from "./stepSpanStyles";
@@ -32,6 +34,22 @@ describe("step timeline span styles", () => {
 
 		expect(getStepTimelineColor(span, 0)).toBe("#eb7820");
 		expect(getStepTimelineColor(span, 4)).toBe("#eb7820");
+	});
+
+	it("uses dedicated teal colour for AI/agent spans regardless of depth", () => {
+		const modelSpan = createSpan({
+			name: "Model thinking",
+			attributes: { "ai.model": "anthropic/claude-sonnet-4-5" },
+		});
+		const agentSpan = createSpan({
+			name: "Verify loop",
+			attributes: { "agent.name": "verify" },
+		});
+
+		expect(isAiSpan(modelSpan)).toBe(true);
+		expect(isAiSpan(agentSpan)).toBe(true);
+		expect(getStepTimelineColor(modelSpan, 0)).toBe(AI_SPAN_COLOR);
+		expect(getStepTimelineColor(agentSpan, 4)).toBe(AI_SPAN_COLOR);
 	});
 
 	it("uses grey for future non-step non-fetch spans regardless of depth", () => {

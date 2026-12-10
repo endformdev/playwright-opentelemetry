@@ -143,6 +143,26 @@ describe("buildTestStructure", () => {
 		expect(ids(structure.bodySteps)).toEqual(["body-step"]);
 	});
 
+	it("leaves custom and AI spans out of bodySteps and bodyLeafSteps", () => {
+		const structure = buildTestStructure([
+			root,
+			createStep({ id: "step-1", title: "Click", startOffsetMs: 100 }),
+			createStep({
+				id: "ai-turn",
+				name: "Model thinking",
+				title: "Model thinking",
+				attributes: {
+					"agent.name": "intent:generate",
+					"ai.model": "claude-sonnet-4-5",
+				},
+				startOffsetMs: 200,
+			}),
+		]);
+
+		expect(ids(structure.bodySteps)).toEqual(["step-1"]);
+		expect(ids(structure.bodyLeafSteps)).toEqual(["step-1"]);
+	});
+
 	it("treats a group whose only children are fixtures as a leaf", () => {
 		const structure = buildTestStructure([
 			root,

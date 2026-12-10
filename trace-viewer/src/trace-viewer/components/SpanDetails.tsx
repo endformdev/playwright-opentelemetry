@@ -1,14 +1,16 @@
-import { ArrowUpFromDot, ChevronRight } from "./icons";
-import { For, Show, untrack } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
+import { For, Show, untrack } from "solid-js";
 import {
+	type AttributeValue,
 	isErrorSpan,
 	type Span,
 	type SpanEvent,
 } from "../../trace-data-loader/exportToSpans";
 import { formatAttributeValue, formatDuration } from "../formatters";
 import type { HoveredSpan } from "../getElementsAtTime";
+import { ArrowUpFromDot, ChevronRight } from "./icons";
 import { getSpanEventSeverity } from "./spanEventStyles";
+import { isAiSpan } from "./stepSpanStyles";
 import { StepTitleText } from "./StepTitleText";
 
 export interface SpanDetailsProps {
@@ -38,6 +40,8 @@ export function SpanDetails(props: SpanDetailsProps) {
 		isErrorSpan(span) ? "#dc2626" : props.colorFn(depth, span);
 	const parentColor = () =>
 		parent ? props.colorFn(parent.depth, parent.span) : "";
+	const aiSpan = isAiSpan(span);
+	const aiSummary = aiSpan ? extractAiSummary(span.attributes) : null;
 
 	const formatAbsoluteTime = (offsetMs: number) => {
 		const absoluteMs = props.testStartTimeMs + offsetMs;
@@ -66,7 +70,9 @@ export function SpanDetails(props: SpanDetailsProps) {
 
 	const attributeEntries = () => {
 		return Object.entries(span.attributes).filter(
-			([key]) => !HEADER_ATTRIBUTES.has(key),
+			([key]) =>
+				!HEADER_ATTRIBUTES.has(key) &&
+				(!aiSpan || !AI_SUMMARY_ATTRIBUTES.has(key)),
 		);
 	};
 
@@ -256,7 +262,83 @@ export function SpanDetails(props: SpanDetailsProps) {
 						</div>
 					</Show>
 
-					{/* Attributes */}
+					{/* AI / Agent summary */}
+					<Show when={aiSummary}>
+						{(summary) => (
+							<div
+								class="border-t border-hairline pt-2 mt-2 space-y-2"
+								data-testid="span-ai-summary"
+							>
+								<div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+									<Show when={summary().agent}>
+										{(agent) => (
+											<span>
+												<span class="text-ink-muted">Agent: </span>
+												<span class="font-mono text-ink">{agent()}</span>
+											</span>
+										)}
+									</Show>
+									<Show when={summary().turn !== undefined}>
+										<span>
+											<span class="text-ink-muted">Turn: </span>
+											<span class="font-mono text-ink">{summary().turn}</span>
+										</span>
+									</Show>
+									<Show when={summary().model}>
+										{(model) => (
+											<span>
+												<span class="text-ink-muted">Model: </span>
+												<span class="font-mono text-ink break-all">
+													{model()}
+												</span>
+											</span>
+										)}
+									</Show>
+									<Show when={summary().tokens}>
+										{(tokens) => (
+											<span>
+												<span class="text-ink-muted">Tokens: </span>
+												<span class="font-mono text-ink">{tokens()}</span>
+											</span>
+										)}
+									</Show>
+									<Show when={summary().finishReason}>
+										{(reason) => (
+											<span>
+												<span class="text-ink-muted">Finish: </span>
+												<span class="font-mono text-ink">{reason()}</span>
+											</span>
+										)}
+									</Show>
+								</div>
+								<Show when={summary().decision}>
+									{(decision) => (
+										<div>
+											<div class="text-ink-muted mb-0.5">Decision:</div>
+											<div class="whitespace-pre-wrap break-words font-mono text-ink pl-2">
+												{decision()}
+											</div>
+										</div>
+									)}
+								</Show>
+								<Show when={summary().reasoning}>
+									{(reasoning) => (
+										<div>
+											<div class="text-ink-muted mb-1">Reasoning:</div>
+											<div
+												class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-hairline bg-surface px-2 py-1.5 font-mono text-ink"
+												data-testid="span-ai-reasoning"
+											>
+												{reasoning()}
+											</div>
+										</div>
+									)}
+								</Show>
+							</div>
+						)}
+					</Show>
+
+					{/* Events */}
 					<Show when={(span.events ?? []).length > 0}>
 						<div class="border-t border-hairline pt-2 mt-2">
 							<div class="text-ink-muted mb-1">Events:</div>
@@ -301,20 +383,7 @@ export function SpanDetails(props: SpanDetailsProps) {
 												<div class="mt-1 grid grid-cols-[auto,1fr] gap-x-3 gap-y-1">
 													<For each={eventAttributeEntries(event)}>
 														{([key, value]) => (
-															<>
-																<span
-																	class="text-ink-muted truncate"
-																	title={key}
-																>
-																	{key}:
-																</span>
-																<span
-																	class="font-mono text-ink break-all"
-																	title={String(value)}
-																>
-																	{formatAttributeValue(value)}
-																</span>
-															</>
+															<AttributeRow attrKey={key} value={value} />
 														)}
 													</For>
 												</div>
@@ -326,23 +395,14 @@ export function SpanDetails(props: SpanDetailsProps) {
 						</div>
 					</Show>
 
+					{/* Attributes */}
 					<Show when={attributeEntries().length > 0}>
 						<div class="border-t border-hairline pt-2 mt-2">
 							<div class="text-ink-muted mb-1">Attributes:</div>
 							<div class="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 pl-2">
 								<For each={attributeEntries()}>
 									{([key, value]) => (
-										<>
-											<span class="text-ink-muted truncate" title={key}>
-												{key}:
-											</span>
-											<span
-												class="font-mono text-ink break-all"
-												title={String(value)}
-											>
-												{formatAttributeValue(value)}
-											</span>
-										</>
+										<AttributeRow attrKey={key} value={value} />
 									)}
 								</For>
 							</div>
@@ -354,11 +414,123 @@ export function SpanDetails(props: SpanDetailsProps) {
 	);
 }
 
+const LONG_ATTRIBUTE_LENGTH = 100;
+
+function AttributeRow(props: { attrKey: string; value: AttributeValue }) {
+	const formatted = () => formatAttributeValue(props.value);
+	const isBlock = () =>
+		formatted().includes("\n") || formatted().length > LONG_ATTRIBUTE_LENGTH;
+
+	return (
+		<Show
+			when={isBlock()}
+			fallback={
+				<>
+					<span class="text-ink-muted truncate" title={props.attrKey}>
+						{props.attrKey}:
+					</span>
+					<span
+						class="font-mono text-ink break-all"
+						title={String(props.value)}
+					>
+						{formatted()}
+					</span>
+				</>
+			}
+		>
+			<div class="col-span-2 space-y-0.5">
+				<div class="text-ink-muted truncate" title={props.attrKey}>
+					{props.attrKey}:
+				</div>
+				<div class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-hairline bg-surface px-2 py-1 font-mono text-ink">
+					{formatted()}
+				</div>
+			</div>
+		</Show>
+	);
+}
+
+interface AiSummary {
+	agent?: string;
+	turn?: number;
+	model?: string;
+	tokens?: string;
+	finishReason?: string;
+	decision?: string;
+	reasoning?: string;
+}
+
+function extractAiSummary(
+	attributes: Record<string, AttributeValue>,
+): AiSummary | null {
+	const agent = stringAttr(attributes["agent.name"]);
+	const turn = numberAttr(attributes["agent.turn"]);
+	const model = stringAttr(attributes["ai.model"]);
+	const inputTokens = numberAttr(attributes["ai.tokens.input"]);
+	const outputTokens = numberAttr(attributes["ai.tokens.output"]);
+	const finishReason = stringAttr(attributes["ai.finish_reason"]);
+	const decision = stringAttr(attributes["agent.decision"]);
+	const reasoning = stringAttr(attributes["ai.reasoning"]);
+
+	const tokenParts: string[] = [];
+	if (inputTokens !== undefined) {
+		tokenParts.push(`${inputTokens.toLocaleString("en-US")} in`);
+	}
+	if (outputTokens !== undefined) {
+		tokenParts.push(`${outputTokens.toLocaleString("en-US")} out`);
+	}
+	const tokens = tokenParts.length > 0 ? tokenParts.join(" / ") : undefined;
+
+	if (
+		!agent &&
+		turn === undefined &&
+		!model &&
+		!tokens &&
+		!finishReason &&
+		!decision &&
+		!reasoning
+	) {
+		return null;
+	}
+
+	return {
+		agent,
+		turn,
+		model,
+		tokens,
+		finishReason,
+		decision,
+		reasoning,
+	};
+}
+
+function stringAttr(value: AttributeValue | undefined): string | undefined {
+	return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function numberAttr(value: AttributeValue | undefined): number | undefined {
+	return typeof value === "number" && Number.isFinite(value)
+		? value
+		: undefined;
+}
+
 /** Shown in the card header, so left out of the attribute list */
 const HEADER_ATTRIBUTES = new Set([
 	"test.step.title",
 	"test.step.subtitle",
 	"test.case.title",
+]);
+
+/** Shown in the AI summary section, so left out of the raw attribute list */
+const AI_SUMMARY_ATTRIBUTES = new Set([
+	"agent.name",
+	"agent.turn",
+	"agent.decision",
+	"ai.model",
+	"ai.tokens.input",
+	"ai.tokens.output",
+	"ai.finish_reason",
+	"ai.reasoning",
 ]);
 
 function eventMessage(event: SpanEvent): string | undefined {
