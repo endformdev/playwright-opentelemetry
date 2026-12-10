@@ -25,9 +25,25 @@ export function formatAttributeValue(
 	if (typeof value === "number") {
 		return String(value);
 	}
-	// Truncate very long strings
+	// Truncate very long strings for single-line inline display
 	if (value.length > 200) {
 		return `${value.slice(0, 200)}...`;
+	}
+	return value;
+}
+
+/** Untruncated formatting for scrollable multi-line attribute blocks. */
+export function formatFullAttributeValue(
+	value: string | number | boolean | string[],
+): string {
+	if (Array.isArray(value)) {
+		return value.join("\n");
+	}
+	if (typeof value === "boolean") {
+		return value ? "true" : "false";
+	}
+	if (typeof value === "number") {
+		return String(value);
 	}
 	return value;
 }

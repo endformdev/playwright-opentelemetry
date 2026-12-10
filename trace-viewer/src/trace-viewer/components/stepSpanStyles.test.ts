@@ -34,7 +34,7 @@ describe("step timeline span styles", () => {
 		expect(getStepTimelineColor(span, 4)).toBe("#eb7820");
 	});
 
-	it("uses grey for future non-step non-fetch spans regardless of depth", () => {
+	it("uses distinct custom span colour for non-step non-fetch spans regardless of depth", () => {
 		const span = createSpan({
 			name: "custom.worker.span",
 			attributes: {},

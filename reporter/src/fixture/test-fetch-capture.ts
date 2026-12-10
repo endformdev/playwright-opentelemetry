@@ -1,5 +1,10 @@
 import { generateSpanId, traceparentHeader } from "../shared/otel";
+import {
+	finishOpenCustomSpans,
+	registerPlaywrightOtelRuntime,
+} from "./custom-spans";
 import type { FixtureSpan, TestTraceContext } from "./trace-context";
+import { getWorkerTraceState } from "./worker-trace-state";
 
 const SPAN_KIND_CLIENT = 3;
 const SPAN_STATUS_CODE_UNSET = 0;
@@ -8,62 +13,79 @@ const SPAN_STATUS_CODE_ERROR = 2;
 type FetchInput = Parameters<typeof fetch>[0];
 type FetchInit = Parameters<typeof fetch>[1];
 
-let originalFetch: typeof fetch | undefined;
-let activeTraceContext: TestTraceContext | undefined;
-let propagateTraceHeaders = false;
-
 export function runWithTestFetchCapture<T>(
 	traceContext: TestTraceContext,
 	callback: () => Promise<T>,
 	options: { propagateTraceHeaders?: boolean } = {},
 ): Promise<T> {
+	registerPlaywrightOtelRuntime();
 	ensureFetchPatched();
-	const previous = { activeTraceContext, propagateTraceHeaders };
-	activeTraceContext = traceContext;
-	propagateTraceHeaders = options.propagateTraceHeaders === true;
+	const state = getWorkerTraceState();
+	const previous = {
+		activeTraceContext: state.activeTraceContext,
+		propagateTraceHeaders: state.propagateTraceHeaders,
+	};
+	state.activeTraceContext = traceContext;
+	state.propagateTraceHeaders = options.propagateTraceHeaders === true;
 	return (async () => {
 		try {
 			return await callback();
 		} finally {
-			({ activeTraceContext, propagateTraceHeaders } = previous);
+			finishOpenCustomSpans(traceContext);
+			state.activeTraceContext = previous.activeTraceContext;
+			state.propagateTraceHeaders = previous.propagateTraceHeaders;
 		}
 	})();
 }
 
 export function resetTestFetchCaptureForTest(): void {
-	if (globalThis.fetch === patchedFetch && originalFetch) {
-		globalThis.fetch = originalFetch;
+	const state = getWorkerTraceState();
+	if (
+		state.patchedFetch &&
+		globalThis.fetch === state.patchedFetch &&
+		state.originalFetch
+	) {
+		globalThis.fetch = state.originalFetch;
 	}
-	originalFetch = undefined;
-	activeTraceContext = undefined;
-	propagateTraceHeaders = false;
+	state.originalFetch = undefined;
+	state.patchedFetch = undefined;
+	state.activeTraceContext = undefined;
+	state.propagateTraceHeaders = false;
 }
 
 function ensureFetchPatched(): void {
-	if (globalThis.fetch === patchedFetch) {
+	const state = getWorkerTraceState();
+	if (state.patchedFetch && globalThis.fetch === state.patchedFetch) {
 		return;
 	}
 
-	originalFetch = globalThis.fetch.bind(globalThis) as typeof fetch;
+	state.originalFetch = globalThis.fetch.bind(globalThis) as typeof fetch;
+	state.patchedFetch = patchedFetch;
 	globalThis.fetch = patchedFetch;
 }
 
 const patchedFetch: typeof fetch = async (input, init) => {
-	const traceContext = activeTraceContext;
-	if (!traceContext) {
-		return originalFetch
-			? originalFetch(input, init)
+	const state = getWorkerTraceState();
+	const traceContext = state.activeTraceContext;
+	const scope = state.scopeStorage.getStore();
+	if (!traceContext || scope?.captureFetch === false) {
+		return state.originalFetch
+			? state.originalFetch(input, init)
 			: globalThis.fetch(input, init);
 	}
 
-	if (!originalFetch) {
+	if (!state.originalFetch) {
 		return globalThis.fetch(input, init);
 	}
 
 	// The span's ID goes out with the request, so the spans of the service
 	// that answers become its children.
 	const spanId = generateSpanId();
-	const sentInit = propagateTraceHeaders
+	const parentSpanId =
+		scope?.traceId === traceContext.traceId && scope.parentSpanId
+			? scope.parentSpanId
+			: traceContext.rootSpanId;
+	const sentInit = state.propagateTraceHeaders
 		? withTraceparent(
 				input,
 				init,
@@ -73,10 +95,11 @@ const patchedFetch: typeof fetch = async (input, init) => {
 
 	const startTime = new Date();
 	try {
-		const response = await originalFetch(input, sentInit);
+		const response = await state.originalFetch(input, sentInit);
 		traceContext.addSpan(
 			createFetchSpan({
 				spanId,
+				parentSpanId,
 				input,
 				init,
 				traceContext,
@@ -92,6 +115,7 @@ const patchedFetch: typeof fetch = async (input, init) => {
 		traceContext.addSpan(
 			createFetchSpan({
 				spanId,
+				parentSpanId,
 				input,
 				init,
 				traceContext,
@@ -134,6 +158,7 @@ function withTraceparent(
 
 function createFetchSpan({
 	spanId,
+	parentSpanId,
 	input,
 	init,
 	traceContext,
@@ -145,6 +170,7 @@ function createFetchSpan({
 	error,
 }: {
 	spanId: string;
+	parentSpanId: string;
 	input: FetchInput;
 	init: FetchInit;
 	traceContext: TestTraceContext;
@@ -171,7 +197,7 @@ function createFetchSpan({
 	return {
 		traceId: traceContext.traceId,
 		spanId,
-		parentSpanId: traceContext.rootSpanId,
+		parentSpanId,
 		name: `HTTP ${method}`,
 		kind: SPAN_KIND_CLIENT,
 		startTime,

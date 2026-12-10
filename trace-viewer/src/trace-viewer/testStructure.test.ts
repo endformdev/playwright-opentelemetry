@@ -143,6 +143,25 @@ describe("buildTestStructure", () => {
 		expect(ids(structure.bodySteps)).toEqual(["body-step"]);
 	});
 
+	it("leaves custom worker spans out of bodySteps and bodyLeafSteps", () => {
+		const structure = buildTestStructure([
+			root,
+			createStep({ id: "step-1", title: "Click", startOffsetMs: 100 }),
+			createStep({
+				id: "custom-op",
+				name: "db.seed",
+				title: "db.seed",
+				attributes: {
+					"db.system": "postgresql",
+				},
+				startOffsetMs: 200,
+			}),
+		]);
+
+		expect(ids(structure.bodySteps)).toEqual(["step-1"]);
+		expect(ids(structure.bodyLeafSteps)).toEqual(["step-1"]);
+	});
+
 	it("treats a group whose only children are fixtures as a leaf", () => {
 		const structure = buildTestStructure([
 			root,

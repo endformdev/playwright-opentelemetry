@@ -1,13 +1,18 @@
-import { ArrowUpFromDot, ChevronRight } from "./icons";
-import { For, Show, untrack } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
+import { For, Show, untrack } from "solid-js";
 import {
+	type AttributeValue,
 	isErrorSpan,
 	type Span,
 	type SpanEvent,
 } from "../../trace-data-loader/exportToSpans";
-import { formatAttributeValue, formatDuration } from "../formatters";
+import {
+	formatAttributeValue,
+	formatDuration,
+	formatFullAttributeValue,
+} from "../formatters";
 import type { HoveredSpan } from "../getElementsAtTime";
+import { ArrowUpFromDot, ChevronRight } from "./icons";
 import { getSpanEventSeverity } from "./spanEventStyles";
 import { StepTitleText } from "./StepTitleText";
 
@@ -256,7 +261,7 @@ export function SpanDetails(props: SpanDetailsProps) {
 						</div>
 					</Show>
 
-					{/* Attributes */}
+					{/* Events */}
 					<Show when={(span.events ?? []).length > 0}>
 						<div class="border-t border-hairline pt-2 mt-2">
 							<div class="text-ink-muted mb-1">Events:</div>
@@ -301,20 +306,7 @@ export function SpanDetails(props: SpanDetailsProps) {
 												<div class="mt-1 grid grid-cols-[auto,1fr] gap-x-3 gap-y-1">
 													<For each={eventAttributeEntries(event)}>
 														{([key, value]) => (
-															<>
-																<span
-																	class="text-ink-muted truncate"
-																	title={key}
-																>
-																	{key}:
-																</span>
-																<span
-																	class="font-mono text-ink break-all"
-																	title={String(value)}
-																>
-																	{formatAttributeValue(value)}
-																</span>
-															</>
+															<AttributeRow attrKey={key} value={value} />
 														)}
 													</For>
 												</div>
@@ -326,23 +318,14 @@ export function SpanDetails(props: SpanDetailsProps) {
 						</div>
 					</Show>
 
+					{/* Attributes */}
 					<Show when={attributeEntries().length > 0}>
 						<div class="border-t border-hairline pt-2 mt-2">
 							<div class="text-ink-muted mb-1">Attributes:</div>
 							<div class="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 pl-2">
 								<For each={attributeEntries()}>
 									{([key, value]) => (
-										<>
-											<span class="text-ink-muted truncate" title={key}>
-												{key}:
-											</span>
-											<span
-												class="font-mono text-ink break-all"
-												title={String(value)}
-											>
-												{formatAttributeValue(value)}
-											</span>
-										</>
+										<AttributeRow attrKey={key} value={value} />
 									)}
 								</For>
 							</div>
@@ -351,6 +334,45 @@ export function SpanDetails(props: SpanDetailsProps) {
 				</div>
 			</Show>
 		</div>
+	);
+}
+
+const LONG_ATTRIBUTE_LENGTH = 100;
+
+function AttributeRow(props: { attrKey: string; value: AttributeValue }) {
+	const fullValue = () => formatFullAttributeValue(props.value);
+	const isBlock = () =>
+		fullValue().includes("\n") || fullValue().length > LONG_ATTRIBUTE_LENGTH;
+
+	return (
+		<Show
+			when={isBlock()}
+			fallback={
+				<>
+					<span class="text-ink-muted truncate" title={props.attrKey}>
+						{props.attrKey}:
+					</span>
+					<span
+						class="font-mono text-ink break-all"
+						title={String(props.value)}
+					>
+						{formatAttributeValue(props.value)}
+					</span>
+				</>
+			}
+		>
+			<div class="col-span-2 space-y-0.5">
+				<div class="text-ink-muted truncate" title={props.attrKey}>
+					{props.attrKey}:
+				</div>
+				<div
+					data-testid="span-attribute-block"
+					class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-hairline bg-surface px-2 py-1 font-mono text-ink"
+				>
+					{fullValue()}
+				</div>
+			</div>
+		</Show>
 	);
 }
 
