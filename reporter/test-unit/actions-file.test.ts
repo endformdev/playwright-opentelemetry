@@ -29,6 +29,21 @@ describe("actions.json in screenshots.zip", () => {
 					dragFrom: { x: 20, y: 30 },
 					failed: true,
 				},
+				{
+					pageId: "page-0",
+					start: 1250,
+					end: 1265,
+					method: "keyboardPress",
+					key: "Meta+K",
+				},
+				{
+					pageId: "page-0",
+					start: 1300,
+					end: 1320,
+					method: "press",
+					box: { x: 40, y: 30, width: 120, height: 40 },
+					key: "Enter",
+				},
 			],
 		};
 
@@ -94,6 +109,20 @@ describe("actions.json in screenshots.zip", () => {
 						pageId: "page-0",
 						start: 100,
 						end: 120,
+						method: "keyboardPress",
+						key: "",
+					},
+					{
+						pageId: "page-0",
+						start: 100,
+						end: 120,
+						method: "keyboardPress",
+						key: "Enter",
+					},
+					{
+						pageId: "page-0",
+						start: 100,
+						end: 120,
 						method: "fill",
 						box: { x: 10, y: 20, width: 80, height: 30 },
 					},
@@ -102,6 +131,13 @@ describe("actions.json in screenshots.zip", () => {
 		).toEqual({
 			version: 1,
 			actions: [
+				{
+					pageId: "page-0",
+					start: 100,
+					end: 120,
+					method: "keyboardPress",
+					key: "Enter",
+				},
 				{
 					pageId: "page-0",
 					start: 100,

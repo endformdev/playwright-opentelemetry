@@ -158,11 +158,33 @@ describe("reading actions.json", () => {
 			method: "fill",
 			box: { x: 1, y: 2, width: 100, height: 20 },
 		};
+		const validKey = {
+			pageId: "page@abc",
+			start: 130,
+			end: 140,
+			method: "keyboardPress",
+			key: "Meta+K",
+		};
+		const validElementKey = {
+			pageId: "page@abc",
+			start: 150,
+			end: 165,
+			method: "press",
+			box: { x: 1, y: 2, width: 100, height: 20 },
+			key: "Enter",
+		};
 		expect(
 			parseActionsJson({
 				version: 1,
 				actions: [
 					{ pageId: "page@abc", start: 100, end: 120, method: "press" },
+					{
+						pageId: "page@abc",
+						start: 100,
+						end: 120,
+						method: "keyboardPress",
+						key: "",
+					},
 					{
 						pageId: "page@abc",
 						start: 200,
@@ -178,9 +200,15 @@ describe("reading actions.json", () => {
 						box: { x: 1, y: 2, width: -5, height: 20 },
 					},
 					valid,
+					validKey,
+					validElementKey,
 				],
 			}),
-		).toEqual([{ ...valid, failed: false }]);
+		).toEqual([
+			{ ...valid, failed: false },
+			{ ...validKey, failed: false },
+			{ ...validElementKey, failed: false },
+		]);
 	});
 });
 

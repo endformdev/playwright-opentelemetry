@@ -18,6 +18,7 @@ interface RunAction {
 	point?: { x: number; y: number };
 	box?: { x: number; y: number; width: number; height: number };
 	dragFrom?: { x: number; y: number };
+	key?: string;
 	failed?: true;
 }
 
@@ -27,6 +28,9 @@ async function createRun(
 		testStartTime?: number;
 		viewport?: { width: number; height: number } | null;
 		actions?: RunAction[];
+		steps?: Array<{ title: string; startOffsetMs: number; category?: string }>;
+		afterHooksMs?: number;
+		screenshotOffsetsMs?: number[];
 	} = {},
 ) {
 	const traceId = randomUUID().replace(/-/g, "");
@@ -39,7 +43,7 @@ async function createRun(
 			startOffsetMs,
 			attributes: {
 				"test.step.category": category,
-				"code.line.number": startOffsetMs / 100,
+				"code.line.number": Math.round(startOffsetMs / 100),
 			},
 		});
 	// Stops sit 1ms before the next step:
@@ -47,11 +51,18 @@ async function createRun(
 	//   2/4 @ 1499ms (259ms after fill -> fill box visible)
 	//   3/4 @ 1799ms (209ms after failed click -> failed box + cross visible)
 	//   4/4 @ 2499ms (909ms after failed click -> past 750ms hold, no mark)
-	step("Click", 1000);
-	step("Fill", 1150);
-	step("Click", 1500);
-	step('Expect "toBeVisible"', 1800, "expect");
-	builder.addStepSpanAndGetId("After Hooks", 300, { startOffsetMs: 2500 });
+	const steps = options.steps ?? [
+		{ title: "Click", startOffsetMs: 1000 },
+		{ title: "Fill", startOffsetMs: 1150 },
+		{ title: "Click", startOffsetMs: 1500 },
+		{ title: 'Expect "toBeVisible"', startOffsetMs: 1800, category: "expect" },
+	];
+	for (const entry of steps) {
+		step(entry.title, entry.startOffsetMs, entry.category);
+	}
+	builder.addStepSpanAndGetId("After Hooks", 300, {
+		startOffsetMs: options.afterHooksMs ?? 2500,
+	});
 	await builder.send(request);
 
 	const actions: RunAction[] = options.actions ?? [
@@ -74,7 +85,9 @@ async function createRun(
 	];
 	const zip = await createScreenshotsZipFromOffsets({
 		testStartTime,
-		screenshotOffsetsMs: [100, 900, 1100, 1400, 1700, 2300],
+		screenshotOffsetsMs: options.screenshotOffsetsMs ?? [
+			100, 900, 1100, 1400, 1700, 2300,
+		],
 		pageId: "page-0",
 		...(options.viewport === null
 			? {}
@@ -87,6 +100,7 @@ async function createRun(
 			...(action.point ? { point: action.point } : {}),
 			...(action.box ? { box: action.box } : {}),
 			...(action.dragFrom ? { dragFrom: action.dragFrom } : {}),
+			...(action.key ? { key: action.key } : {}),
 			...(action.failed ? { failed: true } : {}),
 		})),
 	});
@@ -272,4 +286,134 @@ test("marks a comparison's own actions on its own screenshots", async ({
 		),
 		elsewhere,
 	);
+});
+
+test("shows a lower-third keycap HUD for chords, rapid repeats, bursts, and element presses", async ({
+	page,
+	request,
+}) => {
+	// Stops sit 1ms before each next step:
+	//   1/5 @ 1149ms -> Meta+K (single chord)
+	//   2/5 @ 1499ms -> ArrowDown x3 with Meta+K trail
+	//   3/5 @ 1799ms -> locator.press("Enter") with box + trail (Meta+K, ArrowDown x3)
+	//   4/5 @ 2199ms -> failed Escape
+	//   5/5 @ 3199ms -> past 750ms hold, HUD gone
+	const { traceId } = await createRun(request, {
+		steps: [
+			{ title: 'Press "Meta+K"', startOffsetMs: 1000 },
+			{ title: 'Press "ArrowDown"', startOffsetMs: 1150 },
+			{ title: 'Press "Enter"', startOffsetMs: 1500 },
+			{ title: 'Press "Escape"', startOffsetMs: 1800 },
+			{
+				title: 'Expect "toBeVisible"',
+				startOffsetMs: 2200,
+				category: "expect",
+			},
+		],
+		afterHooksMs: 3200,
+		screenshotOffsetsMs: [100, 900, 1100, 1450, 1750, 2150, 3100],
+		actions: [
+			{ method: "keyboardPress", startMs: 1010, endMs: 1040, key: "Meta+K" },
+			{ method: "keyboardPress", startMs: 1180, endMs: 1200, key: "ArrowDown" },
+			{ method: "keyboardPress", startMs: 1260, endMs: 1280, key: "ArrowDown" },
+			{ method: "keyboardPress", startMs: 1340, endMs: 1360, key: "ArrowDown" },
+			{
+				method: "press",
+				startMs: 1550,
+				endMs: 1590,
+				key: "Enter",
+				box: NAME,
+			},
+			{
+				method: "keyboardPress",
+				startMs: 1850,
+				endMs: 1900,
+				key: "Escape",
+				failed: true,
+			},
+		],
+	});
+	const viewer = new TraceViewerPage(page);
+	await viewer.loadTraceFromApi(traceId);
+	const { stepViewer } = viewer;
+	const overlay = stepViewer.screen.getByTestId("action-overlay");
+	const hud = overlay.getByTestId("action-overlay-keys");
+	const caps = hud.getByTestId("action-overlay-keycap");
+	const trail = hud.getByTestId("action-overlay-key-trail");
+	const count = hud.getByTestId("action-overlay-key-count");
+	const box = overlay.getByTestId("action-overlay-box").locator("rect").last();
+	await page.mouse.move(0, 0);
+	await stepViewer.root.press("Home");
+
+	await test.step("A chord shows tactile keycaps in the lower third", async () => {
+		await expect(stepViewer.position).toHaveText("1/5");
+		await expect(overlay).toHaveAttribute("data-method", "keyboardPress");
+		await expect(hud).toHaveAttribute("data-key", "Meta+K");
+		await expect(caps).toHaveText(["⌘", "K"]);
+		await expect(trail).toHaveCount(0);
+		await expect(count).toHaveCount(0);
+		await expect(box).toHaveCount(0);
+
+		const imageBox = await stepViewer.screenshot.boundingBox();
+		const hudBox = await hud.boundingBox();
+		if (!imageBox || !hudBox) throw new Error("Missing screenshot or HUD box");
+		expect(hudBox.y).toBeGreaterThan(imageBox.y + imageBox.height * 0.65);
+	});
+
+	await test.step("Rapid repeats collapse into a count badge with the prior key in the trail", async () => {
+		await stepViewer.nextButton.click();
+		await expect(stepViewer.position).toHaveText("2/5");
+		await expect(hud).toHaveAttribute("data-key", "ArrowDown");
+		await expect(hud).toHaveAttribute("data-key-count", "3");
+		await expect(caps).toHaveText(["↓"]);
+		await expect(count).toHaveText("×3");
+		await expect(trail).toHaveText(["⌘ K"]);
+	});
+
+	await test.step("An element press shows both its element box and the keycap HUD with burst trail", async () => {
+		await stepViewer.nextButton.click();
+		await expect(stepViewer.position).toHaveText("3/5");
+		await expect(overlay).toHaveAttribute("data-method", "press");
+		await expect(caps).toHaveText(["↵ Enter"]);
+		await expect(trail).toHaveText(["⌘ K", "↓×3"]);
+		expectNear(await placeOnPage(stepViewer.screenshot, box), NAME);
+	});
+
+	await test.step("A failed keyboard action marks the overlay as failed", async () => {
+		await stepViewer.nextButton.click();
+		await expect(stepViewer.position).toHaveText("4/5");
+		await expect(overlay).toHaveAttribute("data-failed", "");
+		await expect(caps).toHaveText(["⎋ Esc"]);
+	});
+
+	await test.step("Past the fade window the HUD disappears", async () => {
+		await stepViewer.nextButton.click();
+		await expect(stepViewer.position).toHaveText("5/5");
+		await expect(overlay).toHaveCount(0);
+	});
+});
+
+test("still shows the keyboard HUD on screenshots without viewport dimensions", async ({
+	page,
+	request,
+}) => {
+	const { traceId } = await createRun(request, {
+		viewport: null,
+		steps: [{ title: 'Press "Enter"', startOffsetMs: 1000 }],
+		afterHooksMs: 1200,
+		actions: [
+			{ method: "keyboardPress", startMs: 1010, endMs: 1050, key: "Enter" },
+		],
+	});
+	const viewer = new TraceViewerPage(page);
+	await viewer.loadTraceFromApi(traceId);
+	const { stepViewer } = viewer;
+	await page.mouse.move(0, 0);
+	await stepViewer.root.press("Home");
+
+	const hud = stepViewer.screen.getByTestId("action-overlay-keys");
+	await expect(hud).toBeVisible();
+	await expect(hud.getByTestId("action-overlay-keycap")).toHaveText([
+		"↵ Enter",
+	]);
 });

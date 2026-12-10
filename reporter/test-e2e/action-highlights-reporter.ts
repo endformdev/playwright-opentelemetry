@@ -30,6 +30,8 @@ export interface ExpectedAction {
 	point?: ActionPoint | null;
 	/** Where a drag started: a point inside this box */
 	dragFromIn?: ActionBox;
+	/** The key or chord recorded, or null for none. Unchecked when left out. */
+	key?: string | null;
 }
 
 interface Check {
@@ -151,6 +153,12 @@ function compareAction(action: RecordedAction, want: ExpectedAction): string[] {
 		expect(
 			samePoint(action.point, want.point),
 			`point isn't ${JSON.stringify(want.point)}`,
+		);
+	}
+	if (want.key !== undefined) {
+		expect(
+			(action.key ?? null) === want.key,
+			`key isn't ${JSON.stringify(want.key)}`,
 		);
 	}
 	if (action.point && action.box) {

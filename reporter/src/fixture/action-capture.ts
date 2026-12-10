@@ -20,6 +20,30 @@ export interface ActionElement {
 	release(): void;
 }
 
+/** Playwright server call methods whose `params.key` is a keyboard key or chord. */
+const KEY_METHODS = new Set([
+	"press",
+	"keyboardPress",
+	"keyboardDown",
+	"keyboardUp",
+]);
+
+/** Modifier names as Playwright accepts them, normalized to their base modifier. */
+const MODIFIER_NAMES: Record<string, string> = {
+	Control: "Control",
+	ControlLeft: "Control",
+	ControlRight: "Control",
+	Meta: "Meta",
+	MetaLeft: "Meta",
+	MetaRight: "Meta",
+	Alt: "Alt",
+	AltLeft: "Alt",
+	AltRight: "Alt",
+	Shift: "Shift",
+	ShiftLeft: "Shift",
+	ShiftRight: "Shift",
+};
+
 export interface ActionInputEvent {
 	callId: string;
 	pageId: string;
@@ -30,6 +54,8 @@ export interface ActionInputEvent {
 	boxInChildFrame?: boolean;
 	/** Only provided for non-pointer element actions that need one post-call measure */
 	element?: ActionElement;
+	/** The key or chord pressed, such as "Enter", "Tab", or "Meta+K" */
+	key?: string;
 }
 
 interface OpenCall {
@@ -44,6 +70,10 @@ interface OpenCall {
 	boxInChildFrame: boolean;
 	/** Source point of a drag, captured on the first input before the drop target */
 	firstPoint?: ActionPoint;
+	/** Key or chord pressed for keyboard and element press actions */
+	key?: string;
+	/** Modifiers explicitly present in a `press`/`keyboardPress` chord that Playwright releases on completion */
+	releasedModifiers?: string[];
 	inputCount: number;
 	element?: ActionElement;
 }
@@ -57,6 +87,8 @@ export class ActionRecorder {
 	private readonly open = new Map<string, OpenCall>();
 	private readonly ended: OpenCall[] = [];
 	private readonly pending = new Set<Promise<void>>();
+	/** Modifiers currently held down via `keyboard.down` on each page */
+	private readonly heldModifiers = new Map<string, string[]>();
 	private stopped = false;
 
 	constructor(private readonly now: () => number = () => Date.now()) {}
@@ -67,7 +99,31 @@ export class ActionRecorder {
 			event.element?.release();
 			return;
 		}
-		if (!event.point && !event.box && !event.element) {
+		if (event.method === "keyboardUp") {
+			event.element?.release();
+			if (event.key) {
+				this.releaseModifier(event.pageId, event.key);
+			}
+			return;
+		}
+		if (event.method === "keyboardDown" && event.key) {
+			const modifier = modifierOf(event.key);
+			if (modifier) {
+				event.element?.release();
+				this.holdModifier(event.pageId, modifier);
+				return;
+			}
+		}
+
+		const key = event.key
+			? combineHeldModifiers(this.heldModifiers.get(event.pageId), event.key)
+			: undefined;
+		const releasedModifiers =
+			event.key &&
+			(event.method === "press" || event.method === "keyboardPress")
+				? modifiersInChord(event.key)
+				: undefined;
+		if (!event.point && !event.box && !event.element && !key) {
 			return;
 		}
 
@@ -100,7 +156,35 @@ export class ActionRecorder {
 		call.point = point;
 		call.box = box;
 		call.boxInChildFrame = event.boxInChildFrame === true;
+		call.key = key;
+		call.releasedModifiers = releasedModifiers;
 		call.element = event.element;
+	}
+
+	private holdModifier(pageId: string, modifier: string): void {
+		const held = this.heldModifiers.get(pageId);
+		if (!held) {
+			this.heldModifiers.set(pageId, [modifier]);
+		} else if (!held.includes(modifier)) {
+			held.push(modifier);
+		}
+	}
+
+	private releaseModifier(pageId: string, key: string): void {
+		const modifier = modifierOf(key);
+		if (!modifier) {
+			return;
+		}
+		const held = this.heldModifiers.get(pageId);
+		if (!held) {
+			return;
+		}
+		const next = held.filter((item) => item !== modifier);
+		if (next.length === 0) {
+			this.heldModifiers.delete(pageId);
+		} else {
+			this.heldModifiers.set(pageId, next);
+		}
 	}
 
 	callEnded(callId: string, failed: boolean): void {
@@ -112,6 +196,12 @@ export class ActionRecorder {
 		call.end = Math.max(call.start, this.now());
 		call.failed = failed;
 		this.ended.push(call);
+
+		if (!failed && call.releasedModifiers) {
+			for (const modifier of call.releasedModifiers) {
+				this.releaseModifier(call.pageId, modifier);
+			}
+		}
 
 		const element = call.element;
 		call.element = undefined;
@@ -152,6 +242,7 @@ export class ActionRecorder {
 			call.element = undefined;
 		}
 		this.open.clear();
+		this.heldModifiers.clear();
 
 		if (this.pending.size > 0) {
 			let timeout: NodeJS.Timeout | undefined;
@@ -176,7 +267,7 @@ function toRecordedAction(call: OpenCall): RecordedAction | undefined {
 		return undefined;
 	}
 	const box = call.boxInChildFrame ? undefined : call.box;
-	if (!call.point && !box) {
+	if (!call.point && !box && !call.key) {
 		return undefined;
 	}
 	const dragFrom =
@@ -191,6 +282,7 @@ function toRecordedAction(call: OpenCall): RecordedAction | undefined {
 		...(call.point ? { point: call.point } : {}),
 		...(box ? { box } : {}),
 		...(dragFrom ? { dragFrom } : {}),
+		...(call.key ? { key: call.key } : {}),
 		...(call.failed ? { failed: true } : {}),
 	};
 }
@@ -207,6 +299,8 @@ export interface ServerCall {
 	point?: ActionPoint;
 	/** The element's box, from Playwright 1.63 also for non-pointer input */
 	box?: ActionBox;
+	/** The normalized key or chord for keyboard/press calls */
+	key?: string;
 }
 
 interface ServerObject {
@@ -227,7 +321,10 @@ interface ServerObject {
  * Older versions never get here: screenshots, and so actions, need 1.61.
  * Returns undefined for any other shape.
  */
-export function parseServerCall(args: unknown[]): ServerCall | undefined {
+export function parseServerCall(
+	args: unknown[],
+	platform: string = process.platform,
+): ServerCall | undefined {
 	const [first, second, pointArg, boxArg] = args;
 	// Only an SDK object has an attribution; a progress or metadata doesn't.
 	const sdkObjectFirst = isRecord(first) && isRecord(first.attribution);
@@ -246,6 +343,12 @@ export function parseServerCall(args: unknown[]): ServerCall | undefined {
 	) {
 		return undefined;
 	}
+	const key =
+		KEY_METHODS.has(metadata.method) &&
+		isRecord(metadata.params) &&
+		typeof metadata.params.key === "string"
+			? normalizeActionKey(metadata.params.key, platform)
+			: undefined;
 	return {
 		id: metadata.id,
 		method: metadata.method,
@@ -254,6 +357,7 @@ export function parseServerCall(args: unknown[]): ServerCall | undefined {
 		sdkObject: sdkObject as unknown as ServerObject,
 		point: parsePoint(pointArg),
 		box: parseBox(boxArg),
+		...(key ? { key } : {}),
 	};
 }
 
@@ -387,12 +491,13 @@ export class ActionCapture {
 		if (!pageId || call.internal) {
 			return;
 		}
-		const { point, box } = call;
+		const { point, box, key } = call;
 		// Before 1.63 non-pointer element input (`fill`, `press`, ...) comes
 		// without a box; the element is measured when the call ends instead.
 		const element = point ? undefined : elementOf(call.sdkObject);
-		// Keyboard-only input has nowhere to draw.
-		if (!point && !box && !element) {
+		// Typed-text input without an element (`keyboard.type`, `insertText`) has
+		// nothing safe to draw.
+		if (!point && !box && !element && !key) {
 			return;
 		}
 		this.recorder.input({
@@ -406,6 +511,7 @@ export class ActionCapture {
 			// `onAfterCall` so focus-scroll and iframe offsets are accounted for.
 			boxInChildFrame: !point && !isInMainFrame(call.sdkObject),
 			element,
+			key,
 		});
 	}
 
@@ -545,4 +651,76 @@ function isFiniteNumber(value: unknown): value is number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
+}
+
+/**
+ * Splits a Playwright key chord like `"ControlOrMeta+Shift+K"` or `"Control++"`
+ * using the same rule as Playwright's `Keyboard.press`.
+ */
+function splitKeyChord(rawKey: string): string[] {
+	const tokens: string[] = [];
+	let current = "";
+	for (const char of rawKey) {
+		if (char === "+" && current) {
+			tokens.push(current);
+			current = "";
+		} else {
+			current += char;
+		}
+	}
+	if (current) {
+		tokens.push(current);
+	}
+	return tokens;
+}
+
+/**
+ * Normalizes a Playwright key string into what the browser actually received:
+ * resolves `ControlOrMeta` for the host platform, maps sided modifiers to their
+ * base name, and turns a literal space into `"Space"`.
+ */
+export function normalizeActionKey(
+	rawKey: string,
+	platform: string = process.platform,
+): string | undefined {
+	if (rawKey.length === 0) {
+		return undefined;
+	}
+	const tokens = splitKeyChord(rawKey).map((token) => {
+		if (token === "ControlOrMeta") {
+			return platform === "darwin" ? "Meta" : "Control";
+		}
+		if (token === " ") {
+			return "Space";
+		}
+		return MODIFIER_NAMES[token] ?? token;
+	});
+	return tokens.length > 0 ? tokens.join("+") : undefined;
+}
+
+function modifierOf(key: string): string | undefined {
+	return MODIFIER_NAMES[key];
+}
+
+function modifiersInChord(key: string): string[] | undefined {
+	const modifiers: string[] = [];
+	for (const token of splitKeyChord(key)) {
+		const modifier = modifierOf(token);
+		if (modifier && !modifiers.includes(modifier)) {
+			modifiers.push(modifier);
+		}
+	}
+	return modifiers.length > 0 ? modifiers : undefined;
+}
+
+function combineHeldModifiers(
+	held: readonly string[] | undefined,
+	key: string,
+): string {
+	if (!held || held.length === 0) {
+		return key;
+	}
+	const existing = new Set(splitKeyChord(key));
+	const prefix = held.filter((modifier) => !existing.has(modifier));
+	return prefix.length > 0 ? `${prefix.join("+")}+${key}` : key;
 }

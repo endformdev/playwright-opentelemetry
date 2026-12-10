@@ -33,6 +33,24 @@ export const ACTION_HOLD_MS = 750;
 export const POINTER_BOX_HOLD_MS = 120;
 
 /**
+ * Consecutive keyboard actions on the same page with at most this gap between
+ * one call ending and the next starting group together: repeated presses of
+ * the same key fold into a count (`×3`), and distinct keys stay visible as a
+ * short trail so fast sequences stay readable.
+ */
+export const KEY_BURST_GAP_MS = 1200;
+
+/** Maximum distinct key entries shown in a single keyboard burst trail. */
+export const MAX_KEY_TRAIL = 3;
+
+/** One entry in the keyboard HUD, oldest to newest (the last is active). */
+export interface KeyOverlayEntry {
+	key: string;
+	/** How many consecutive times this key was pressed in the current burst */
+	count: number;
+}
+
+/**
  * What to draw over a screenshot for the action on display, in CSS pixels of
  * the page's viewport.
  */
@@ -48,6 +66,11 @@ export interface ActionOverlay {
 	box?: Rect;
 	/** Where a drag started */
 	dragFrom?: Point;
+	/**
+	 * Recent keyboard presses in the current burst, oldest first, with the
+	 * active action's key last.
+	 */
+	keys?: KeyOverlayEntry[];
 	/**
 	 * The part of a playback hold the action is drawn in: aiming, with only
 	 * where the input is about to land, or with the input just landed
@@ -74,12 +97,14 @@ export function findActionOverlay(
 	atMs: number,
 	held: ActionHoldPhase | null = null,
 ): ActionOverlay | null {
-	let action: TraceAction | undefined;
-	for (const candidate of actions) {
+	let actionIndex = -1;
+	for (let index = 0; index < actions.length; index++) {
+		const candidate = actions[index];
 		if (candidate.start > atMs) break;
-		if (candidate.pageId === pageId) action = candidate;
+		if (candidate.pageId === pageId) actionIndex = index;
 	}
-	if (!action) return null;
+	if (actionIndex === -1) return null;
+	const action = actions[actionIndex];
 	const afterMs = Math.max(0, atMs - action.end);
 	if (afterMs >= ACTION_HOLD_MS) return null;
 
@@ -91,6 +116,9 @@ export function findActionOverlay(
 		action.failed ||
 		afterMs < POINTER_BOX_HOLD_MS ||
 		hold !== null;
+	const keys = action.key
+		? collectKeyBurst(actions, actionIndex, pageId)
+		: undefined;
 	return {
 		method: action.method,
 		failed: action.failed,
@@ -98,8 +126,49 @@ export function findActionOverlay(
 		...(action.point ? { point: action.point } : {}),
 		...(action.box && keepBox ? { box: action.box } : {}),
 		...(action.dragFrom && action.point ? { dragFrom: action.dragFrom } : {}),
+		...(keys ? { keys } : {}),
 		...(hold ? { hold: { phase: hold.phase, progress: hold.progress } } : {}),
 	};
+}
+
+/**
+ * Walks backward from a keyboard action on `pageId` to collapse rapid repeats
+ * of the same key and retain up to `MAX_KEY_TRAIL` recent entries in the burst.
+ */
+function collectKeyBurst(
+	actions: readonly TraceAction[],
+	actionIndex: number,
+	pageId: string,
+): KeyOverlayEntry[] {
+	const current = actions[actionIndex];
+	if (!current.key) return [];
+	const entries: Array<KeyOverlayEntry & { failed: boolean }> = [
+		{ key: current.key, count: 1, failed: current.failed },
+	];
+	let nextStart = current.start;
+
+	for (let index = actionIndex - 1; index >= 0; index--) {
+		const candidate = actions[index];
+		if (candidate.pageId !== pageId) continue;
+		if (!candidate.key) break;
+		if (nextStart - candidate.end > KEY_BURST_GAP_MS) break;
+
+		const oldest = entries[0];
+		if (candidate.key === oldest.key && candidate.failed === oldest.failed) {
+			oldest.count += 1;
+			nextStart = candidate.start;
+			continue;
+		}
+		if (entries.length >= MAX_KEY_TRAIL) break;
+		entries.unshift({
+			key: candidate.key,
+			count: 1,
+			failed: candidate.failed,
+		});
+		nextStart = candidate.start;
+	}
+
+	return entries.map(({ key, count }) => ({ key, count }));
 }
 
 /**
@@ -135,52 +204,58 @@ const MAX_ASPECT_MISMATCH = 0.02;
 
 /**
  * An overlay in the pixels of the image as it's shown, from the top left of
- * the image. What falls wholly outside the frame is left out; null when
- * nothing is left.
- *
- * Also null when the image isn't the shape of the viewport it says it shows:
- * a popup's first frames can come before its window has its final size, still
- * labelled with the size it's about to have.
+ * the image. Spatial marks (`point`, `box`, `dragFrom`) need a matching
+ * viewport and are left out where they fall outside the frame; keyboard keys
+ * sit in the image's lower third regardless of viewport dimensions. Null when
+ * nothing is left to draw.
  */
 export function placeActionOverlay(
 	overlay: ActionOverlay,
-	viewport: Size,
+	viewport: Size | null,
 	image: Size,
 ): ActionOverlay | null {
-	if (!(viewport.width > 0) || !(viewport.height > 0)) return null;
-	const imageAspect = image.width / image.height;
-	const viewportAspect = viewport.width / viewport.height;
-	if (Math.abs(imageAspect / viewportAspect - 1) > MAX_ASPECT_MISMATCH) {
-		return null;
-	}
-	const scaleX = image.width / viewport.width;
-	const scaleY = image.height / viewport.height;
-	const place = (point: Point): Point => ({
-		x: point.x * scaleX,
-		y: point.y * scaleY,
-	});
-	const inFrame = (point: Point) =>
-		point.x >= 0 &&
-		point.y >= 0 &&
-		point.x <= viewport.width &&
-		point.y <= viewport.height;
+	const hasKeys = Boolean(overlay.keys && overlay.keys.length > 0);
+	let point: Point | undefined;
+	let box: Rect | undefined;
+	let dragFrom: Point | undefined;
 
-	const point =
-		overlay.point && inFrame(overlay.point) ? place(overlay.point) : undefined;
-	const box =
-		overlay.box && overlapsFrame(overlay.box, viewport)
-			? {
-					...place(overlay.box),
-					width: overlay.box.width * scaleX,
-					height: overlay.box.height * scaleY,
-				}
-			: undefined;
-	if (!point && !box) return null;
-	// A drag is drawn to its point; without that there's nowhere to draw it to.
-	const dragFrom =
-		point && overlay.dragFrom && inFrame(overlay.dragFrom)
-			? place(overlay.dragFrom)
-			: undefined;
+	if (viewport && viewport.width > 0 && viewport.height > 0) {
+		const imageAspect = image.width / image.height;
+		const viewportAspect = viewport.width / viewport.height;
+		if (Math.abs(imageAspect / viewportAspect - 1) <= MAX_ASPECT_MISMATCH) {
+			const scaleX = image.width / viewport.width;
+			const scaleY = image.height / viewport.height;
+			const place = (value: Point): Point => ({
+				x: value.x * scaleX,
+				y: value.y * scaleY,
+			});
+			const inFrame = (value: Point) =>
+				value.x >= 0 &&
+				value.y >= 0 &&
+				value.x <= viewport.width &&
+				value.y <= viewport.height;
+
+			point =
+				overlay.point && inFrame(overlay.point)
+					? place(overlay.point)
+					: undefined;
+			box =
+				overlay.box && overlapsFrame(overlay.box, viewport)
+					? {
+							...place(overlay.box),
+							width: overlay.box.width * scaleX,
+							height: overlay.box.height * scaleY,
+						}
+					: undefined;
+			// A drag is drawn to its point; without that there's nowhere to draw it to.
+			dragFrom =
+				point && overlay.dragFrom && inFrame(overlay.dragFrom)
+					? place(overlay.dragFrom)
+					: undefined;
+		}
+	}
+
+	if (!point && !box && !hasKeys) return null;
 
 	return {
 		method: overlay.method,
@@ -189,6 +264,7 @@ export function placeActionOverlay(
 		...(point ? { point } : {}),
 		...(box ? { box } : {}),
 		...(dragFrom ? { dragFrom } : {}),
+		...(hasKeys ? { keys: overlay.keys } : {}),
 		...(overlay.hold ? { hold: overlay.hold } : {}),
 	};
 }
