@@ -11,10 +11,15 @@ import {
 	propagateRouteTraceHeaders,
 	storeRequestTraceContext,
 } from "../src/fixture/network-propagator";
-import { createPlaywrightOtelTest } from "../src/fixture/playwright-opentelemetry-fixture";
+import {
+	createPlaywrightOtelTest,
+	PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
+	waitForSettledWithTimeout,
+} from "../src/fixture/playwright-opentelemetry-fixture";
 import {
 	detectResourceType,
 	fixtureCaptureRequestResponse,
+	REQUEST_ALL_HEADERS_TIMEOUT_MS,
 } from "../src/fixture/request-response-capture";
 import type { TestTraceContext } from "../src/fixture/trace-context";
 import { generateSpanId, generateTraceId } from "../src/shared/otel";
@@ -396,6 +401,216 @@ describe("fixture request/response capture", () => {
 			"other",
 		);
 	});
+	it("reads response headers synchronously without calling response.allHeaders() and normalizes duplicate lines", async () => {
+		const traceContext = createTraceContext();
+		const request = createRequest(
+			"https://example.com/assets/app.js",
+			{},
+			{
+				method: "POST",
+			},
+		);
+		const responseAllHeaders = vi.fn(async () => ({
+			"content-type": "text/plain",
+		}));
+		traceContext.requestContexts.set(request, {
+			traceId: traceContext.traceId,
+			spanId: "2222222222222222",
+			parentSpanId: traceContext.rootSpanId,
+			routeAssociation: "active-page",
+		});
+
+		await fixtureCaptureRequestResponse({
+			request,
+			response: createResponse(
+				200,
+				{
+					"content-type": "text/javascript",
+					"cache-control": "public\nmax-age=31536000, immutable",
+				},
+				request,
+				{ allHeaders: responseAllHeaders },
+			),
+			traceContext,
+		});
+
+		expect(responseAllHeaders).not.toHaveBeenCalled();
+		expect(traceContext.spans[0].attributes).toEqual(
+			expect.objectContaining({
+				"http.response.header.content-type": ["text/javascript"],
+				"http.response.header.cache-control": [
+					"public, max-age=31536000, immutable",
+				],
+			}),
+		);
+	});
+
+	it("skips request.allHeaders() for non-GET requests and when sec-purpose is already in request.headers()", async () => {
+		const traceContext = createTraceContext();
+		const postAllHeaders = vi.fn(async () => ({}));
+		const postRequest = createRequest(
+			"https://example.com/api/login",
+			{ "next-router-prefetch": "1" },
+			{ method: "POST", allHeaders: postAllHeaders },
+		);
+		const prefetchAllHeaders = vi.fn(async () => ({}));
+		const prefetchRequest = createRequest(
+			"https://example.com/link-prefetch",
+			{ "sec-purpose": "prefetch" },
+			{ method: "GET", allHeaders: prefetchAllHeaders },
+		);
+
+		for (const request of [postRequest, prefetchRequest]) {
+			storeRequestTraceContext({
+				request,
+				traceContext,
+				parentSpanId: traceContext.rootSpanId,
+				routeAssociation: "active-page",
+			});
+		}
+
+		await fixtureCaptureRequestResponse({
+			request: postRequest,
+			response: createResponse(200, { "content-type": "application/json" }),
+			traceContext,
+		});
+		await fixtureCaptureRequestResponse({
+			request: prefetchRequest,
+			response: createResponse(200, { "content-type": "text/plain" }),
+			traceContext,
+		});
+
+		expect(postAllHeaders).not.toHaveBeenCalled();
+		expect(prefetchAllHeaders).not.toHaveBeenCalled();
+		expect(traceContext.spans[0].attributes).toEqual(
+			expect.objectContaining({
+				"http.request.header.next-router-prefetch": ["1"],
+			}),
+		);
+		expect(traceContext.spans[1].attributes).toEqual(
+			expect.objectContaining({
+				"http.request.header.sec-purpose": ["prefetch"],
+			}),
+		);
+	});
+
+	it("reads browser-added sec-purpose from request.allHeaders() on GET requests", async () => {
+		const traceContext = createTraceContext();
+		const allHeaders = vi.fn(async () => ({
+			accept: "*/*",
+			"sec-purpose": "prefetch",
+		}));
+		const request = createRequest(
+			"https://example.com/link-prefetch",
+			{ accept: "*/*" },
+			{ method: "GET", allHeaders },
+		);
+		storeRequestTraceContext({
+			request,
+			traceContext,
+			parentSpanId: traceContext.rootSpanId,
+			routeAssociation: "active-page",
+		});
+
+		await fixtureCaptureRequestResponse({
+			request,
+			response: createResponse(200, { "content-type": "text/plain" }),
+			traceContext,
+		});
+
+		expect(allHeaders).toHaveBeenCalledTimes(1);
+		expect(traceContext.spans[0].attributes).toEqual(
+			expect.objectContaining({
+				"http.request.header.sec-purpose": ["prefetch"],
+			}),
+		);
+	});
+
+	it("falls back to request.headers() when request.allHeaders() times out and swallows late rejections", async () => {
+		vi.useFakeTimers();
+		const onUnhandledRejection = vi.fn();
+		process.on("unhandledRejection", onUnhandledRejection);
+		try {
+			const traceContext = createTraceContext();
+			const stalledHeaders = createDeferred<Record<string, string>>();
+			const request = createRequest(
+				"https://example.com/auth/callback",
+				{ "next-router-prefetch": "1" },
+				{ method: "GET", allHeaders: () => stalledHeaders.promise },
+			);
+			storeRequestTraceContext({
+				request,
+				traceContext,
+				parentSpanId: traceContext.rootSpanId,
+				routeAssociation: "active-page",
+			});
+
+			const capturePromise = fixtureCaptureRequestResponse({
+				request,
+				response: createResponse(302, {
+					"content-type": "text/html",
+					"cache-control": "no-store",
+				}),
+				traceContext,
+			});
+
+			await vi.advanceTimersByTimeAsync(REQUEST_ALL_HEADERS_TIMEOUT_MS);
+			await capturePromise;
+
+			expect(traceContext.spans).toHaveLength(1);
+			expect(traceContext.spans[0].attributes).toEqual(
+				expect.objectContaining({
+					"http.response.status_code": 302,
+					"http.response.header.cache-control": ["no-store"],
+					"http.request.header.next-router-prefetch": ["1"],
+				}),
+			);
+
+			// Simulate Playwright rejecting the orphaned allHeaders() RPC on page close.
+			stalledHeaders.reject(
+				new Error("Target page, context or browser has been closed"),
+			);
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(onUnhandledRejection).not.toHaveBeenCalled();
+		} finally {
+			process.off("unhandledRejection", onUnhandledRejection);
+			vi.useRealTimers();
+		}
+	});
+
+	it("falls back to request.headers() when request.allHeaders() rejects", async () => {
+		const traceContext = createTraceContext();
+		const request = createRequest(
+			"https://example.com/dashboard",
+			{ "next-router-prefetch": "1" },
+			{
+				method: "GET",
+				allHeaders: async () => {
+					throw new Error("page closed");
+				},
+			},
+		);
+		storeRequestTraceContext({
+			request,
+			traceContext,
+			parentSpanId: traceContext.rootSpanId,
+			routeAssociation: "active-page",
+		});
+
+		await fixtureCaptureRequestResponse({
+			request,
+			response: createResponse(200, { "content-type": "text/html" }),
+			traceContext,
+		});
+
+		expect(traceContext.spans[0].attributes).toEqual(
+			expect.objectContaining({
+				"http.request.header.next-router-prefetch": ["1"],
+				"http.response.header.content-type": ["text/html"],
+			}),
+		);
+	});
 });
 
 describe("page fixture request capture teardown", () => {
@@ -405,13 +620,14 @@ describe("page fixture request capture teardown", () => {
 		const page = createEventPage();
 		const browserPageTracker = createMockPageTracker();
 
-		const deferredHeaders = createDeferred<Record<string, string>>();
+		const deferredRequestHeaders = createDeferred<Record<string, string>>();
 		const request = createRequest(
 			"https://example.com/api/no-store",
 			{},
 			{
-				method: "POST",
+				method: "GET",
 				resourceType: "fetch",
+				allHeaders: () => deferredRequestHeaders.promise,
 				timing: {
 					startTime: new Date("2025-11-06T10:00:00.000Z").getTime(),
 					responseStart: 12,
@@ -427,7 +643,10 @@ describe("page fixture request capture teardown", () => {
 		});
 		const response = createResponse(
 			200,
-			() => deferredHeaders.promise,
+			{
+				"content-type": "application/json",
+				"cache-control": "no-store",
+			},
 			request,
 		);
 
@@ -450,9 +669,8 @@ describe("page fixture request capture teardown", () => {
 		await Promise.resolve();
 		expect(fixtureFinished).toBe(false);
 
-		deferredHeaders.resolve({
-			"content-type": "application/json",
-			"cache-control": "no-store",
+		deferredRequestHeaders.resolve({
+			"sec-purpose": "prefetch",
 		});
 		await fixtureRun;
 
@@ -460,15 +678,135 @@ describe("page fixture request capture teardown", () => {
 		expect(traceContext.spans).toHaveLength(1);
 		expect(traceContext.spans[0]).toEqual(
 			expect.objectContaining({
-				name: "HTTP POST",
+				name: "HTTP GET",
 				attributes: expect.objectContaining({
 					"url.path": "/api/no-store",
 					"http.response.status_code": 200,
 					"http.resource.type": "fetch",
 					"http.response.header.cache-control": ["no-store"],
+					"http.request.header.sec-purpose": ["prefetch"],
 				}),
 			}),
 		);
+	});
+
+	it("does not deadlock teardown when a redirect request's allHeaders() never resolves", async () => {
+		vi.useFakeTimers();
+		try {
+			const pageFixture = getPageFixture();
+			const traceContext = createTraceContext();
+			const page = createEventPage();
+			const browserPageTracker = createMockPageTracker();
+
+			const stalledHeaders = createDeferred<Record<string, string>>();
+			const request = createRequest(
+				"https://example.com/auth/redirect",
+				{},
+				{
+					method: "GET",
+					resourceType: "document",
+					allHeaders: () => stalledHeaders.promise,
+				},
+			);
+			storeRequestTraceContext({
+				request,
+				traceContext,
+				parentSpanId: traceContext.rootSpanId,
+				routeAssociation: "active-page",
+			});
+			const response = createResponse(
+				302,
+				{ "content-type": "text/html" },
+				request,
+			);
+
+			let fixtureFinished = false;
+			const fixtureRun = pageFixture(
+				{
+					page: page.page,
+					testTraceContext: traceContext,
+					browserPageTracker,
+				},
+				async () => {
+					page.emit("response", response);
+					page.emit("requestfinished", request);
+				},
+			).then(() => {
+				fixtureFinished = true;
+			});
+
+			await vi.advanceTimersByTimeAsync(REQUEST_ALL_HEADERS_TIMEOUT_MS);
+			await fixtureRun;
+
+			expect(fixtureFinished).toBe(true);
+			expect(traceContext.spans).toHaveLength(1);
+			expect(traceContext.spans[0].attributes).toEqual(
+				expect.objectContaining({
+					"url.path": "/auth/redirect",
+					"http.response.status_code": 302,
+				}),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("detaches page network listeners when tearing down", async () => {
+		const pageFixture = getPageFixture();
+		const traceContext = createTraceContext();
+		const page = createEventPage();
+		const browserPageTracker = createMockPageTracker();
+
+		await pageFixture(
+			{
+				page: page.page,
+				testTraceContext: traceContext,
+				browserPageTracker,
+			},
+			async () => {},
+		);
+
+		const lateRequest = createRequest(
+			"https://example.com/late",
+			{},
+			{ method: "POST" },
+		);
+		storeRequestTraceContext({
+			request: lateRequest,
+			traceContext,
+			parentSpanId: traceContext.rootSpanId,
+			routeAssociation: "active-page",
+		});
+		const lateResponse = createResponse(200, {}, lateRequest);
+
+		page.emit("response", lateResponse);
+		page.emit("requestfinished", lateRequest);
+		await Promise.resolve();
+
+		expect(traceContext.spans).toHaveLength(0);
+	});
+
+	it("gives up waiting for stalled teardown work after PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS", async () => {
+		vi.useFakeTimers();
+		try {
+			const neverResolves = new Promise<void>(() => {});
+			let done = false;
+			const wait = waitForSettledWithTimeout(
+				[neverResolves],
+				PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
+			).then(() => {
+				done = true;
+			});
+
+			await vi.advanceTimersByTimeAsync(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS - 1);
+			expect(done).toBe(false);
+
+			await vi.advanceTimersByTimeAsync(1);
+			await wait;
+			expect(done).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
@@ -490,13 +828,23 @@ function createEventPage() {
 			existing.push(listener);
 			listeners.set(event, existing);
 		},
+		off: (event: string, listener: (...args: unknown[]) => void) => {
+			const existing = listeners.get(event);
+			if (!existing) {
+				return;
+			}
+			listeners.set(
+				event,
+				existing.filter((entry) => entry !== listener),
+			);
+		},
 		mainFrame: () => ({}),
 	} as unknown as Page;
 
 	return {
 		page,
 		emit: (event: string, ...args: unknown[]) => {
-			for (const listener of listeners.get(event) ?? []) {
+			for (const listener of [...(listeners.get(event) ?? [])]) {
 				listener(...args);
 			}
 		},
@@ -541,6 +889,7 @@ function createRequest(
 	options: {
 		method?: string;
 		resourceType?: string;
+		allHeaders?: () => Promise<Record<string, string>>;
 		timing?: {
 			startTime: number;
 			responseStart: number;
@@ -557,7 +906,7 @@ function createRequest(
 		url: () => url,
 		method: () => options.method ?? "GET",
 		headers: () => headers,
-		allHeaders: async () => headers,
+		allHeaders: options.allHeaders ?? (async () => headers),
 		resourceType: () => options.resourceType ?? "other",
 		timing: () => ({
 			startTime: timing.startTime,
@@ -592,23 +941,28 @@ function createRoute(): Route & {
 
 function createResponse(
 	status: number,
-	headers:
-		| Record<string, string>
-		| Error
-		| (() => Promise<Record<string, string>>),
+	headers: Record<string, string> | Error,
 	request?: Request,
+	options?: {
+		allHeaders?: () => Promise<Record<string, string>>;
+	},
 ): Response {
 	return {
 		status: () => status,
 		request: () => request,
-		allHeaders: async () => {
+		headers: () => {
 			if (headers instanceof Error) {
 				throw headers;
 			}
-			if (typeof headers === "function") {
-				return headers();
-			}
 			return headers;
 		},
+		allHeaders:
+			options?.allHeaders ??
+			(async () => {
+				if (headers instanceof Error) {
+					throw headers;
+				}
+				return headers;
+			}),
 	} as Response;
 }
