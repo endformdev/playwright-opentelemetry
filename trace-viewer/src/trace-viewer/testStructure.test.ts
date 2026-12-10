@@ -143,17 +143,16 @@ describe("buildTestStructure", () => {
 		expect(ids(structure.bodySteps)).toEqual(["body-step"]);
 	});
 
-	it("leaves custom and AI spans out of bodySteps and bodyLeafSteps", () => {
+	it("leaves custom worker spans out of bodySteps and bodyLeafSteps", () => {
 		const structure = buildTestStructure([
 			root,
 			createStep({ id: "step-1", title: "Click", startOffsetMs: 100 }),
 			createStep({
-				id: "ai-turn",
-				name: "Model thinking",
-				title: "Model thinking",
+				id: "custom-op",
+				name: "db.seed",
+				title: "db.seed",
 				attributes: {
-					"agent.name": "intent:generate",
-					"ai.model": "claude-sonnet-4-5",
+					"db.system": "postgresql",
 				},
 				startOffsetMs: 200,
 			}),

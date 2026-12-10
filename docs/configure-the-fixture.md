@@ -40,15 +40,15 @@ import {
 
 test("places an order", async () => {
 	await withSpan(
-		"Model thinking",
+		"seed-order-fixture",
 		async (span) => {
 			span.setAttributes({
-				"agent.name": "assistant",
-				"ai.model": "claude-sonnet-4-5",
+				"fixture.source": "orders-api",
+				"fixture.count": 3,
 			});
-			span.addEvent("agent.tool_call", { "agent.tool.name": "run" });
+			span.addEvent("fixture.seeded", { "fixture.table": "orders" });
 			// Third-party fetch calls inside captureFetch: false are not captured or given traceparent.
-			await fetch("https://llm.example/v1/messages", { method: "POST" });
+			await fetch("https://third-party.example/v1/seed", { method: "POST" });
 		},
 		{ kind: "client", captureFetch: false },
 	);

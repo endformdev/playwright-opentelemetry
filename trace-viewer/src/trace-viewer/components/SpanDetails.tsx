@@ -14,7 +14,6 @@ import {
 import type { HoveredSpan } from "../getElementsAtTime";
 import { ArrowUpFromDot, ChevronRight } from "./icons";
 import { getSpanEventSeverity } from "./spanEventStyles";
-import { extractAiSummary, isAiSpan } from "./stepSpanStyles";
 import { StepTitleText } from "./StepTitleText";
 
 export interface SpanDetailsProps {
@@ -44,11 +43,6 @@ export function SpanDetails(props: SpanDetailsProps) {
 		isErrorSpan(span) ? "#dc2626" : props.colorFn(depth, span);
 	const parentColor = () =>
 		parent ? props.colorFn(parent.depth, parent.span) : "";
-	const aiSummaryResult = isAiSpan(span)
-		? extractAiSummary(span.attributes)
-		: null;
-	const aiSummary = aiSummaryResult?.summary ?? null;
-	const consumedAiAttributes = aiSummaryResult?.consumedKeys;
 
 	const formatAbsoluteTime = (offsetMs: number) => {
 		const absoluteMs = props.testStartTimeMs + offsetMs;
@@ -77,7 +71,7 @@ export function SpanDetails(props: SpanDetailsProps) {
 
 	const attributeEntries = () => {
 		return Object.entries(span.attributes).filter(
-			([key]) => !HEADER_ATTRIBUTES.has(key) && !consumedAiAttributes?.has(key),
+			([key]) => !HEADER_ATTRIBUTES.has(key),
 		);
 	};
 
@@ -265,82 +259,6 @@ export function SpanDetails(props: SpanDetailsProps) {
 							<span class="text-ink-muted">Span Name:</span>
 							<span class="font-mono text-ink">{span.name}</span>
 						</div>
-					</Show>
-
-					{/* AI / Agent summary */}
-					<Show when={aiSummary}>
-						{(summary) => (
-							<div
-								class="border-t border-hairline pt-2 mt-2 space-y-2"
-								data-testid="span-ai-summary"
-							>
-								<div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-									<Show when={summary().agent}>
-										{(agent) => (
-											<span>
-												<span class="text-ink-muted">Agent: </span>
-												<span class="font-mono text-ink">{agent()}</span>
-											</span>
-										)}
-									</Show>
-									<Show when={summary().turn !== undefined}>
-										<span>
-											<span class="text-ink-muted">Turn: </span>
-											<span class="font-mono text-ink">{summary().turn}</span>
-										</span>
-									</Show>
-									<Show when={summary().model}>
-										{(model) => (
-											<span>
-												<span class="text-ink-muted">Model: </span>
-												<span class="font-mono text-ink break-all">
-													{model()}
-												</span>
-											</span>
-										)}
-									</Show>
-									<Show when={summary().tokens}>
-										{(tokens) => (
-											<span>
-												<span class="text-ink-muted">Tokens: </span>
-												<span class="font-mono text-ink">{tokens()}</span>
-											</span>
-										)}
-									</Show>
-									<Show when={summary().finishReason}>
-										{(reason) => (
-											<span>
-												<span class="text-ink-muted">Finish: </span>
-												<span class="font-mono text-ink">{reason()}</span>
-											</span>
-										)}
-									</Show>
-								</div>
-								<Show when={summary().decision}>
-									{(decision) => (
-										<div>
-											<div class="text-ink-muted mb-0.5">Decision:</div>
-											<div class="whitespace-pre-wrap break-words font-mono text-ink pl-2">
-												{decision()}
-											</div>
-										</div>
-									)}
-								</Show>
-								<Show when={summary().reasoning}>
-									{(reasoning) => (
-										<div>
-											<div class="text-ink-muted mb-1">Reasoning:</div>
-											<div
-												class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-hairline bg-surface px-2 py-1.5 font-mono text-ink"
-												data-testid="span-ai-reasoning"
-											>
-												{reasoning()}
-											</div>
-										</div>
-									)}
-								</Show>
-							</div>
-						)}
 					</Show>
 
 					{/* Events */}
