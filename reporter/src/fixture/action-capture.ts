@@ -396,8 +396,9 @@ const NO_PROGRESS = {
  * element filled. Playwright's server works that out for every action and
  * notifies its instrumentation listeners just before sending the input.
  * In `@playwright/test` the server runs in the test's own process, so the
- * fixture listens in without making any call wait. With a remote browser there
- * is no in-process server and nothing is recorded.
+ * fixture listens in without making any call wait. With a separate Playwright server there
+ * is no in-process server and nothing is recorded. A CDP-attached Chrome can
+ * still use an in-process Playwright server.
  */
 export class ActionCapture {
 	private readonly recorder = new ActionRecorder();
@@ -423,7 +424,7 @@ export class ActionCapture {
 		try {
 			const instrumentation = serverInstrumentationOf(context);
 			if (!instrumentation) {
-				// A remote browser, or a Playwright that doesn't expose it: the
+				// A separate Playwright server, or a Playwright that doesn't expose it: the
 				// trace just has no actions to highlight.
 				return;
 			}

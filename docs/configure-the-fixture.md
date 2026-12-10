@@ -25,7 +25,34 @@ The fixture captures screenshots of every page in a test through Playwright's [`
 Tests can still use `page.screencast` themselves. To turn screenshots (and action highlights) off, set `use.playwrightOpentelemetry.screenshots` to `false`.
 
 > [!NOTE]
-> On Playwright versions before 1.61, screenshots are read from Playwright's trace instead, so keep Playwright's trace screenshots on (for example `trace: "on"`). Action highlights require Playwright 1.63 or newer running an in-process browser; with older versions or remote browsers, screenshots are still captured without action highlights.
+> On Playwright versions before 1.61, screenshots are read from Playwright's trace instead, so keep Playwright's trace screenshots on (for example `trace: "on"`). Action highlights require Playwright 1.63 or newer with an in-process Playwright server. With older versions or a separate Playwright server (for example `browserType.connect()`), screenshots are still captured without action highlights.
+
+### CDP-attached browsers
+
+A Chrome DevTools Protocol connection (`chromium.connectOverCDP()`) is a different case from connecting to a remote Playwright server. The Playwright server can be in the test process even when Chrome is hosted elsewhere. To keep the instrumented `context` and `page` fixtures, extend the instrumented test with a worker-scoped `browser` fixture:
+
+```ts
+import { chromium } from "@playwright/test";
+import { test as base } from "playwright-opentelemetry/fixture";
+
+export const test = base.extend({
+	browser: [
+		async ({}, use) => {
+			const endpoint = process.env.CDP_URL;
+			if (!endpoint) throw new Error("Set CDP_URL for the owned test browser");
+			const browser = await chromium.connectOverCDP(endpoint);
+			try {
+				await use(browser);
+			} finally {
+				await browser.close();
+			}
+		},
+		{ scope: "worker" },
+	],
+});
+```
+
+Use an isolated browser you control, not a personal browser profile. For example, [Cloudbrowser's connection guide](https://cloudbrowser.tv/docs/connections) describes obtaining an authorized CDP URL. Keep the endpoint in a secret store, disconnect when finished, and manage the externally owned browser separately. A synthetic click test using Playwright 1.65.0 and `playwright-opentelemetry` 0.23.0 recorded both screenshots and click coordinates on a CDP-attached Chrome. The same test using `chromium.connect()` to a separate loopback Playwright server recorded screenshots but no action highlights. This is an observed transport distinction, not a guarantee for every endpoint or Playwright version.
 
 ## Custom spans and fetch capture scoping
 
