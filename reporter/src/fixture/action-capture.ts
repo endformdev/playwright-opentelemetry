@@ -72,6 +72,8 @@ interface OpenCall {
 	firstPoint?: ActionPoint;
 	/** Key or chord pressed for keyboard and element press actions */
 	key?: string;
+	/** Modifiers explicitly present in a `press`/`keyboardPress` chord that Playwright releases on completion */
+	releasedModifiers?: string[];
 	inputCount: number;
 	element?: ActionElement;
 }
@@ -116,6 +118,11 @@ export class ActionRecorder {
 		const key = event.key
 			? combineHeldModifiers(this.heldModifiers.get(event.pageId), event.key)
 			: undefined;
+		const releasedModifiers =
+			event.key &&
+			(event.method === "press" || event.method === "keyboardPress")
+				? modifiersInChord(event.key)
+				: undefined;
 		if (!event.point && !event.box && !event.element && !key) {
 			return;
 		}
@@ -150,6 +157,7 @@ export class ActionRecorder {
 		call.box = box;
 		call.boxInChildFrame = event.boxInChildFrame === true;
 		call.key = key;
+		call.releasedModifiers = releasedModifiers;
 		call.element = event.element;
 	}
 
@@ -188,6 +196,12 @@ export class ActionRecorder {
 		call.end = Math.max(call.start, this.now());
 		call.failed = failed;
 		this.ended.push(call);
+
+		if (!failed && call.releasedModifiers) {
+			for (const modifier of call.releasedModifiers) {
+				this.releaseModifier(call.pageId, modifier);
+			}
+		}
 
 		const element = call.element;
 		call.element = undefined;
@@ -686,6 +700,17 @@ export function normalizeActionKey(
 
 function modifierOf(key: string): string | undefined {
 	return MODIFIER_NAMES[key];
+}
+
+function modifiersInChord(key: string): string[] | undefined {
+	const modifiers: string[] = [];
+	for (const token of splitKeyChord(key)) {
+		const modifier = modifierOf(token);
+		if (modifier && !modifiers.includes(modifier)) {
+			modifiers.push(modifier);
+		}
+	}
+	return modifiers.length > 0 ? modifiers : undefined;
 }
 
 function combineHeldModifiers(

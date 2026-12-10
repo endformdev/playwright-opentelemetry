@@ -175,6 +175,15 @@ test("records keyboard chords and held modifiers", async ({
 	await page.keyboard.up("Shift");
 	await page.keyboard.press("ArrowDown");
 
+	// Reusing a held modifier in a shortcut releases it on completion while
+	// leaving unrelated held modifiers active.
+	await page.keyboard.down("Control");
+	await page.keyboard.down("Shift");
+	await page.keyboard.press("Shift+Tab");
+	await page.keyboard.press("Tab");
+	await page.keyboard.up("Control");
+	await page.keyboard.press("Tab");
+
 	const primaryModifier = process.platform === "darwin" ? "Meta" : "Control";
 	await expectActions(testInfo, [
 		{
@@ -194,6 +203,24 @@ test("records keyboard chords and held modifiers", async ({
 			point: null,
 			box: null,
 			key: "ArrowDown",
+		},
+		{
+			method: "keyboardPress",
+			point: null,
+			box: null,
+			key: "Control+Shift+Tab",
+		},
+		{
+			method: "keyboardPress",
+			point: null,
+			box: null,
+			key: "Control+Tab",
+		},
+		{
+			method: "keyboardPress",
+			point: null,
+			box: null,
+			key: "Tab",
 		},
 	]);
 });

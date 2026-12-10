@@ -299,9 +299,9 @@ export function ScreenshotWithActions(props: {
 }
 
 /**
- * Lower-third frosted keycap HUD showing the active key or chord, a repeat
- * badge (`×3`) when the same key is hit rapidly, and a compact trail of recent
- * keys during fast bursts.
+ * Lower-third keycap HUD in Endform Blue flat slate showing the active key or
+ * chord, a repeat badge (`×3`) when the same key is hit rapidly, and a compact
+ * trail of recent keys during fast bursts.
  */
 function KeyOverlayHud(props: {
 	keys: KeyOverlayEntry[];
@@ -336,12 +336,13 @@ function KeyOverlayHud(props: {
 		}
 		return 0;
 	};
-	/** Depresses cleanly when input lands, then springs back over the hold */
+	/** Nudges down on impact when input lands, then returns over the hold */
 	const press = () => {
 		const currentHold = props.hold;
 		if (currentHold?.phase !== "landed") return 0;
 		return Math.max(0, 1 - currentHold.progress * 1.4);
 	};
+	const isLandedFlash = () => !props.failed && press() > 0.15;
 
 	return (
 		<Show when={active()}>
@@ -355,19 +356,19 @@ function KeyOverlayHud(props: {
 						bottom: props.compact ? "10px" : "clamp(12px, 5%, 24px)",
 						transform: `translate(-50%, ${enterOffsetPx()}px)`,
 						opacity: hudOpacity(),
-						padding: props.compact ? "5px 8px" : "7px 11px",
-						gap: props.compact ? "5px" : "7px",
-						"border-radius": props.compact ? "10px" : "12px",
+						padding: props.compact ? "4px 6px" : "6px 9px",
+						gap: props.compact ? "5px" : "6px",
+						"border-radius": props.compact ? "8px" : "9.6px",
 						background: props.failed
-							? "rgba(127, 29, 29, 0.86)"
-							: "rgba(24, 24, 27, 0.80)",
+							? "rgba(69, 10, 10, 0.94)"
+							: "rgba(16, 24, 40, 0.94)",
 						border: props.failed
-							? "1px solid rgba(252, 165, 165, 0.38)"
-							: "1px solid rgba(255, 255, 255, 0.16)",
+							? "1px solid rgba(248, 113, 113, 0.45)"
+							: "1px solid #364153",
 						"box-shadow":
-							"0 8px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.12)",
-						"backdrop-filter": "blur(12px)",
-						"-webkit-backdrop-filter": "blur(12px)",
+							"0 8px 20px rgba(3, 7, 18, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.14)",
+						"backdrop-filter": "blur(8px)",
+						"-webkit-backdrop-filter": "blur(8px)",
 					}}
 				>
 					<For each={trail()}>
@@ -375,24 +376,31 @@ function KeyOverlayHud(props: {
 							<>
 								<span
 									data-testid="action-overlay-key-trail"
-									class="inline-flex items-center gap-1 whitespace-nowrap rounded font-medium"
+									class="inline-flex items-center gap-1 whitespace-nowrap font-mono font-medium tabular-nums"
 									style={{
-										"font-size": props.compact ? "10.5px" : "12px",
-										padding: props.compact ? "2px 5px" : "3px 7px",
-										color: "rgba(255, 255, 255, 0.65)",
-										background: "rgba(255, 255, 255, 0.08)",
+										"font-size": props.compact ? "10px" : "11.5px",
+										padding: props.compact ? "2px 5px" : "3px 6px",
+										"border-radius": "5px",
+										color: props.failed
+											? "rgba(254, 202, 202, 0.8)"
+											: "#99a1af",
+										background: props.failed
+											? "rgba(127, 29, 29, 0.55)"
+											: "#161f2f",
 									}}
 								>
 									<span>{formatKeyTrailLabel(entry.key)}</span>
 									<Show when={entry.count > 1}>
-										<span style={{ opacity: 0.78 }}>×{entry.count}</span>
+										<span>×{entry.count}</span>
 									</Show>
 								</span>
 								<span
-									class="font-semibold"
+									class="font-medium"
 									style={{
 										"font-size": props.compact ? "10px" : "11px",
-										color: "rgba(255, 255, 255, 0.36)",
+										color: props.failed
+											? "rgba(252, 165, 165, 0.45)"
+											: "#4a5565",
 									}}
 								>
 									›
@@ -406,10 +414,12 @@ function KeyOverlayHud(props: {
 								<>
 									<Show when={index() > 0}>
 										<span
-											class="font-semibold"
+											class="font-mono font-medium"
 											style={{
-												"font-size": props.compact ? "9.5px" : "11px",
-												color: "rgba(255, 255, 255, 0.45)",
+												"font-size": props.compact ? "9.5px" : "10.5px",
+												color: props.failed
+													? "rgba(252, 165, 165, 0.7)"
+													: "#99a1af",
 											}}
 										>
 											+
@@ -417,18 +427,25 @@ function KeyOverlayHud(props: {
 									</Show>
 									<kbd
 										data-testid="action-overlay-keycap"
-										class="inline-flex items-center justify-center whitespace-nowrap font-sans font-semibold text-white"
+										class="inline-flex items-center justify-center whitespace-nowrap font-mono font-medium text-white"
 										style={{
-											"min-width": props.compact ? "24px" : "30px",
-											height: props.compact ? "24px" : "30px",
-											padding: props.compact ? "0 6px" : "0 9px",
-											"border-radius": props.compact ? "5.5px" : "6.5px",
-											"font-size": props.compact ? "11.5px" : "13.5px",
+											"min-width": props.compact ? "23px" : "28px",
+											height: props.compact ? "23px" : "28px",
+											padding: props.compact ? "0 6px" : "0 8px",
+											"border-radius": "5.5px",
+											"font-size": props.compact ? "11px" : "12.5px",
 											"line-height": 1,
-											background: `linear-gradient(180deg, rgba(255, 255, 255, ${0.18 + press() * 0.12}) 0%, rgba(255, 255, 255, ${0.08 + press() * 0.06}) 100%)`,
-											border: `1px solid rgba(255, 255, 255, ${0.22 + press() * 0.14})`,
-											"box-shadow": `0 ${2 - press() * 1.5}px 0 rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, ${0.22 + press() * 0.12})`,
-											transform: `translateY(${press() * 1.8}px)`,
+											background: props.failed
+												? "#7f1d1d"
+												: isLandedFlash()
+													? "#1d4ed8"
+													: "#1e2939",
+											border: props.failed
+												? "1px solid rgba(252, 165, 165, 0.45)"
+												: isLandedFlash()
+													? "1px solid #60a5fa"
+													: "1px solid #364153",
+											transform: `translateY(${press()}px)`,
 										}}
 									>
 										{label}
@@ -440,12 +457,13 @@ function KeyOverlayHud(props: {
 					<Show when={current().count > 1}>
 						<span
 							data-testid="action-overlay-key-count"
-							class="inline-flex items-center justify-center rounded-full font-semibold text-white"
+							class="inline-flex items-center justify-center rounded-full font-mono font-semibold tabular-nums text-white"
 							style={{
-								"font-size": props.compact ? "10px" : "11.5px",
-								padding: props.compact ? "1.5px 6px" : "2px 7px",
+								height: props.compact ? "18px" : "21px",
+								"font-size": props.compact ? "10px" : "11px",
+								padding: props.compact ? "0 5.5px" : "0 6.5px",
 								background: props.failed ? FAILED_COLOR : ACTION_COLOR,
-								transform: `scale(${1 + press() * 0.08})`,
+								transform: `scale(${1 + press() * 0.06})`,
 							}}
 						>
 							×{current().count}
@@ -455,7 +473,7 @@ function KeyOverlayHud(props: {
 						<span
 							class="font-bold"
 							style={{
-								"font-size": props.compact ? "11px" : "12.5px",
+								"font-size": props.compact ? "11px" : "12px",
 								color: "#fca5a5",
 							}}
 						>

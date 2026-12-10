@@ -406,6 +406,124 @@ describe("ActionRecorder", () => {
 			},
 		]);
 	});
+
+	it("clears held modifiers reused in a completed press while keeping unrelated held modifiers", async () => {
+		let now = 9000;
+		const recorder = new ActionRecorder(() => now);
+
+		recorder.input({
+			callId: "call@ctrl-down",
+			pageId: "page-0",
+			method: "keyboardDown",
+			key: "Control",
+		});
+		recorder.callEnded("call@ctrl-down", false);
+
+		recorder.input({
+			callId: "call@shift-down",
+			pageId: "page-0",
+			method: "keyboardDown",
+			key: "Shift",
+		});
+		recorder.callEnded("call@shift-down", false);
+
+		// A failed press does not release held modifiers.
+		now = 9010;
+		recorder.input({
+			callId: "call@failed-press",
+			pageId: "page-0",
+			method: "press",
+			key: "Shift+Tab",
+			box: { x: 10, y: 10, width: 80, height: 24 },
+		});
+		now = 9020;
+		recorder.callEnded("call@failed-press", true);
+
+		// A completed press that explicitly names Shift releases Shift, leaving Control down.
+		now = 9030;
+		recorder.input({
+			callId: "call@shift-tab",
+			pageId: "page-0",
+			method: "keyboardPress",
+			key: "Shift+Tab",
+		});
+		now = 9040;
+		recorder.callEnded("call@shift-tab", false);
+
+		// The next plain Tab still has Control held, but Shift is gone.
+		now = 9050;
+		recorder.input({
+			callId: "call@next-tab",
+			pageId: "page-0",
+			method: "keyboardPress",
+			key: "Tab",
+		});
+		now = 9060;
+		recorder.callEnded("call@next-tab", false);
+
+		// Pressing Control+K releases Control too.
+		now = 9070;
+		recorder.input({
+			callId: "call@ctrl-k",
+			pageId: "page-0",
+			method: "press",
+			key: "Control+K",
+			box: { x: 10, y: 10, width: 80, height: 24 },
+		});
+		now = 9080;
+		recorder.callEnded("call@ctrl-k", false);
+
+		now = 9090;
+		recorder.input({
+			callId: "call@plain-enter",
+			pageId: "page-0",
+			method: "keyboardPress",
+			key: "Enter",
+		});
+		now = 9100;
+		recorder.callEnded("call@plain-enter", false);
+
+		expect(await recorder.finish()).toEqual([
+			{
+				pageId: "page-0",
+				start: 9010,
+				end: 9020,
+				method: "press",
+				box: { x: 10, y: 10, width: 80, height: 24 },
+				key: "Control+Shift+Tab",
+				failed: true,
+			},
+			{
+				pageId: "page-0",
+				start: 9030,
+				end: 9040,
+				method: "keyboardPress",
+				key: "Control+Shift+Tab",
+			},
+			{
+				pageId: "page-0",
+				start: 9050,
+				end: 9060,
+				method: "keyboardPress",
+				key: "Control+Tab",
+			},
+			{
+				pageId: "page-0",
+				start: 9070,
+				end: 9080,
+				method: "press",
+				box: { x: 10, y: 10, width: 80, height: 24 },
+				key: "Control+K",
+			},
+			{
+				pageId: "page-0",
+				start: 9090,
+				end: 9100,
+				method: "keyboardPress",
+				key: "Enter",
+			},
+		]);
+	});
 });
 
 describe("normalizeActionKey", () => {
