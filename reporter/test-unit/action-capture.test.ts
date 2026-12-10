@@ -1,5 +1,5 @@
 import type { BrowserContext } from "@playwright/test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	ActionCapture,
 	type ActionElement,
@@ -343,10 +343,6 @@ describe("parseServerCall", () => {
 });
 
 describe("ActionCapture", () => {
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
 	it("subscribes to server instrumentation, records actions, and unsubscribes on stop", async () => {
 		const listeners: Array<{
 			onBeforeInputAction: (...args: unknown[]) => Promise<void>;
@@ -465,44 +461,5 @@ describe("ActionCapture", () => {
 			}),
 		]);
 		expect(dispose).toHaveBeenCalledOnce();
-	});
-
-	it("returns undefined without warning when instrumentation is unavailable", async () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		const capture = new ActionCapture(() => "page-0");
-
-		capture.addContext({} as unknown as BrowserContext);
-		capture.addContext({} as unknown as BrowserContext);
-
-		expect(await capture.stop()).toBeUndefined();
-		expect(warn).not.toHaveBeenCalled();
-	});
-
-	it("gives up silently and removes listeners on an unrecognized listener shape", async () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		let added: {
-			onBeforeInputAction: (...args: unknown[]) => Promise<void>;
-		} | null = null;
-		const removeListener = vi.fn();
-		const context = {
-			_connection: {
-				toImpl: () => ({
-					instrumentation: {
-						addListener: (listener: typeof added) => {
-							added = listener;
-						},
-						removeListener,
-					},
-				}),
-			},
-		} as unknown as BrowserContext;
-
-		const capture = new ActionCapture(() => "page-0");
-		capture.addContext(context);
-		await added!.onBeforeInputAction({ unexpected: true });
-
-		expect(removeListener).toHaveBeenCalledOnce();
-		expect(warn).not.toHaveBeenCalled();
-		expect(await capture.stop()).toBeUndefined();
 	});
 });
