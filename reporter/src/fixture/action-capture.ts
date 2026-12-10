@@ -5,7 +5,6 @@ import type {
 	ActionsFile,
 	RecordedAction,
 } from "../shared/screenshots-zip";
-import { warnOnce } from "./warn-once";
 
 /** How long stopping waits for post-call element measurements still in flight */
 const SETTLE_TIMEOUT_MS = 500;
@@ -68,8 +67,7 @@ export class ActionRecorder {
 			event.element?.release();
 			return;
 		}
-		if (!event.point && !event.box) {
-			event.element?.release();
+		if (!event.point && !event.box && !event.element) {
 			return;
 		}
 
@@ -205,6 +203,10 @@ export interface ServerCall {
 	internal: boolean;
 	failed: boolean;
 	sdkObject: ServerObject;
+	/** Where pointer input lands, in the main viewport */
+	point?: ActionPoint;
+	/** The element's box, from Playwright 1.63 also for non-pointer input */
+	box?: ActionBox;
 }
 
 interface ServerObject {
@@ -218,12 +220,23 @@ interface ServerObject {
 
 /**
  * Reads the arguments Playwright's server instrumentation gives its listeners:
- * `(progress, sdkObject, ...)` since Playwright 1.63. Returns undefined for
- * any other shape, such as older versions.
+ *
+ * - since 1.63: `(progress, sdkObject, point?, box?)`
+ * - 1.61 and 1.62: `(sdkObject, metadata, point?, box?)`
+ *
+ * Older versions never get here: screenshots, and so actions, need 1.61.
+ * Returns undefined for any other shape.
  */
 export function parseServerCall(args: unknown[]): ServerCall | undefined {
-	const [progress, sdkObject] = args;
-	const metadata = isRecord(progress) ? progress.metadata : undefined;
+	const [first, second, pointArg, boxArg] = args;
+	// Only an SDK object has an attribution; a progress or metadata doesn't.
+	const sdkObjectFirst = isRecord(first) && isRecord(first.attribution);
+	const sdkObject = sdkObjectFirst ? first : second;
+	const metadata = sdkObjectFirst
+		? second
+		: isRecord(first)
+			? first.metadata
+			: undefined;
 	if (
 		!isRecord(metadata) ||
 		typeof metadata.id !== "string" ||
@@ -239,6 +252,8 @@ export function parseServerCall(args: unknown[]): ServerCall | undefined {
 		internal: metadata.internal === true,
 		failed: metadata.error !== undefined && metadata.error !== null,
 		sdkObject: sdkObject as unknown as ServerObject,
+		point: parsePoint(pointArg),
+		box: parseBox(boxArg),
 	};
 }
 
@@ -304,10 +319,8 @@ export class ActionCapture {
 		try {
 			const instrumentation = serverInstrumentationOf(context);
 			if (!instrumentation) {
-				warnOnce(
-					"actions",
-					"playwright-opentelemetry: the test's actions can't be recorded for the trace viewer to highlight, because the browser isn't run by this process's Playwright or this Playwright version doesn't expose its instrumentation. Screenshots are still captured.",
-				);
+				// A remote browser, or a Playwright that doesn't expose it: the
+				// trace just has no actions to highlight.
 				return;
 			}
 			const listener = this.createListener();
@@ -345,12 +358,12 @@ export class ActionCapture {
 
 	private createListener(): ServerListener {
 		const listen =
-			(handle: (call: ServerCall, args: unknown[]) => void) =>
+			(handle: (call: ServerCall) => void) =>
 			(...args: unknown[]): Promise<void> => {
 				try {
 					const call = parseServerCall(args);
 					if (call) {
-						handle(call, args);
+						handle(call);
 					} else {
 						this.giveUp();
 					}
@@ -360,8 +373,8 @@ export class ActionCapture {
 				return DONE;
 			};
 		return {
-			onBeforeInputAction: listen((call, args) => {
-				this.recordInput(call, args[2], args[3]);
+			onBeforeInputAction: listen((call) => {
+				this.recordInput(call);
 			}),
 			onAfterCall: listen((call) => {
 				this.recorder.callEnded(call.id, call.failed);
@@ -369,16 +382,17 @@ export class ActionCapture {
 		};
 	}
 
-	private recordInput(
-		call: ServerCall,
-		pointArg: unknown,
-		boxArg: unknown,
-	): void {
+	private recordInput(call: ServerCall): void {
 		const pageId = this.pageIdOf(call);
-		const point = parsePoint(pointArg);
-		const box = parseBox(boxArg);
+		if (!pageId || call.internal) {
+			return;
+		}
+		const { point, box } = call;
+		// Before 1.63 non-pointer element input (`fill`, `press`, ...) comes
+		// without a box; the element is measured when the call ends instead.
+		const element = point ? undefined : elementOf(call.sdkObject);
 		// Keyboard-only input has nowhere to draw.
-		if (!pageId || call.internal || (!point && !box)) {
+		if (!point && !box && !element) {
 			return;
 		}
 		this.recorder.input({
@@ -391,7 +405,7 @@ export class ActionCapture {
 			// non-pointer element input (`fill`, `press`, ...) is measured once at
 			// `onAfterCall` so focus-scroll and iframe offsets are accounted for.
 			boxInChildFrame: !point && !isInMainFrame(call.sdkObject),
-			element: point ? undefined : elementOf(call.sdkObject),
+			element,
 		});
 	}
 
@@ -400,16 +414,16 @@ export class ActionCapture {
 		return typeof guid === "string" ? this.pageIdFor(guid) : undefined;
 	}
 
+	/**
+	 * A Playwright that reports its calls in a shape we don't know. Actions are
+	 * an extra, so the trace just goes without them.
+	 */
 	private giveUp(): void {
 		if (this.unsupported) {
 			return;
 		}
 		this.unsupported = true;
 		this.removeListeners();
-		warnOnce(
-			"actions-shape",
-			"playwright-opentelemetry: this Playwright version reports its actions in a way this version of playwright-opentelemetry doesn't know, so they aren't recorded for the trace viewer to highlight. Screenshots are still captured.",
-		);
 	}
 }
 
