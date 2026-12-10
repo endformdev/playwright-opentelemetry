@@ -68,7 +68,7 @@ export interface ActiveSpan {
  * Versioning rules:
  * - Additive changes keep `version: 1`.
  * - Breaking changes bump `version`.
- * - Registration never overwrites an existing runtime with `version >= 1`.
+ * - Registration never overwrites an existing runtime whose version is >= this runtime's version.
  */
 export interface PlaywrightOtelRuntime {
 	readonly version: 1;
@@ -187,6 +187,10 @@ export async function withSpan<T>(
 		},
 	};
 
+	const openSpans =
+		state.openSpanFinalizers.get(traceContext) ?? new Set<() => void>();
+	state.openSpanFinalizers.set(traceContext, openSpans);
+
 	const finalize = (abandoned: boolean) => {
 		if (ended) return;
 		ended = true;
@@ -212,11 +216,6 @@ export async function withSpan<T>(
 	};
 
 	const finalizeOnTeardown = () => finalize(true);
-	let openSpans = state.openSpanFinalizers.get(traceContext);
-	if (!openSpans) {
-		openSpans = new Set();
-		state.openSpanFinalizers.set(traceContext, openSpans);
-	}
 	openSpans.add(finalizeOnTeardown);
 
 	try {
