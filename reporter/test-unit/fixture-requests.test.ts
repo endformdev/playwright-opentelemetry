@@ -1169,6 +1169,66 @@ describe("browser context capture", () => {
 		},
 	);
 
+	it("keeps root attribution for requests from an already-known about:blank page instead of reparenting them to a later navigation", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: false,
+		});
+		const context = createEventContext();
+		const page = createEventPage("about:blank");
+		await capture.addContext(context.context);
+		context.emit("page", page.page);
+
+		// Sub-resource loaded on about:blank (e.g. via page.setContent) where page is already known.
+		const blankImgReq = createRequest(
+			"https://example.com/logo.png",
+			{},
+			{ method: "GET", resourceType: "image", page: page.page },
+		);
+		context.emit("request", blankImgReq);
+		context.emit(
+			"response",
+			createResponse(200, { "content-type": "image/png" }, blankImgReq),
+		);
+		context.emit("requestfinished", blankImgReq);
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Later navigation to /dashboard must not steal the earlier about:blank image request.
+		const navReq = createRequest(
+			"https://example.com/dashboard",
+			{},
+			{
+				method: "GET",
+				resourceType: "document",
+				isNavigationRequest: true,
+				page: page.page,
+			},
+		);
+		context.emit("request", navReq);
+		context.emit(
+			"response",
+			createResponse(200, { "content-type": "text/html" }, navReq),
+		);
+		context.emit("requestfinished", navReq);
+		const mainFrame = page.page.mainFrame() as unknown as {
+			url: () => string;
+		};
+		mainFrame.url = () => "https://example.com/dashboard";
+		page.emit("framenavigated", page.page.mainFrame());
+
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+		const imgSpan = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/logo.png",
+		);
+		expect(imgSpan?.parentSpanId).toBe(traceContext.rootSpanId);
+		expect(imgSpan?.attributes["browser.request.route_association"]).toBe(
+			"root",
+		);
+	});
+
 	it("gives up waiting for stalled teardown work after PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS", async () => {
 		vi.useFakeTimers();
 		try {

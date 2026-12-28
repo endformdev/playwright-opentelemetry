@@ -121,7 +121,10 @@ export class BrowserContextCapture {
 				parentSpanId: networkParent.spanId,
 				routeAssociation: networkParent.routeAssociation,
 			});
-			if (networkParent.routeAssociation === "root") {
+			if (
+				networkParent.routeAssociation === "root" &&
+				!pageForRequest(request)
+			) {
 				this.unresolvedRootRequests.set(request, undefined);
 			}
 		};
