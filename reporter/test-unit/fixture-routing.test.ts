@@ -12,6 +12,7 @@ type BrowserContextCaptureFixture = (
 		testTraceContext: TestTraceContext;
 		browserPageTracker: BrowserPageTracker;
 		_playwrightOpentelemetryNewContexts: Set<(context: BrowserContext) => void>;
+		_playwrightOpentelemetryLiveContexts: Set<BrowserContext>;
 	},
 	use: (capture: BrowserContextCapture) => Promise<void>,
 ) => Promise<void>;
@@ -65,6 +66,7 @@ describe("browser context routing", () => {
 					testTraceContext: {} as TestTraceContext,
 					browserPageTracker: {} as BrowserPageTracker,
 					_playwrightOpentelemetryNewContexts: newContexts,
+					_playwrightOpentelemetryLiveContexts: new Set(),
 				},
 				async (browserContextCapture) => {
 					await contextFixture(
@@ -110,6 +112,7 @@ describe("browser context routing", () => {
 				testTraceContext: {} as TestTraceContext,
 				browserPageTracker: {} as BrowserPageTracker,
 				_playwrightOpentelemetryNewContexts: newContexts,
+				_playwrightOpentelemetryLiveContexts: new Set(),
 			},
 			async (browserContextCapture) => {
 				// Simulate Playwright >= 1.60 firing browser.on("context") before the
@@ -139,6 +142,49 @@ describe("browser context routing", () => {
 				expect(contextYielded).toBe(true);
 				expect(context.route).toHaveBeenCalledOnce();
 			},
+		);
+	});
+
+	it("attaches to pre-existing live contexts (e.g. beforeAll) and unroutes them on teardown", async () => {
+		const { browserContextCaptureFixture } = getFixtures();
+		const sharedContext = {
+			on: vi.fn(),
+			off: vi.fn(),
+			route: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+			unroute: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+			pages: vi.fn(() => []),
+		};
+		const liveContexts = new Set<BrowserContext>([
+			sharedContext as unknown as BrowserContext,
+		]);
+
+		await browserContextCaptureFixture(
+			{
+				playwrightOpentelemetry: { propagateTraceHeaders: true },
+				testTraceContext: {} as TestTraceContext,
+				browserPageTracker: {} as BrowserPageTracker,
+				_playwrightOpentelemetryNewContexts: new Set(),
+				_playwrightOpentelemetryLiveContexts: liveContexts,
+			},
+			async () => {
+				expect(sharedContext.on).toHaveBeenCalledWith(
+					"request",
+					expect.any(Function),
+				);
+				expect(sharedContext.route).toHaveBeenCalledExactlyOnceWith(
+					"**",
+					expect.any(Function),
+				);
+			},
+		);
+
+		expect(sharedContext.off).toHaveBeenCalledWith(
+			"request",
+			expect.any(Function),
+		);
+		expect(sharedContext.unroute).toHaveBeenCalledExactlyOnceWith(
+			"**",
+			sharedContext.route.mock.calls[0][1],
 		);
 	});
 });

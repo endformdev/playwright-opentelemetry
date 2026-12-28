@@ -31,10 +31,12 @@ export class BrowserPageTracker {
 	private nextPageId = 0;
 	private pageStates = new WeakMap<Page, PageState>();
 	private pages = new Set<Page>();
+	private unregisteredPages = new WeakSet<Page>();
 
 	constructor(private readonly traceContext: TestTraceContext) {}
 
 	registerPage(page: Page): void {
+		this.unregisteredPages.delete(page);
 		const state = this.stateFor(page);
 		this.pages.add(page);
 		const url = safePageUrl(page);
@@ -51,6 +53,7 @@ export class BrowserPageTracker {
 	unregisterPage(page: Page, endTime = new Date()): void {
 		this.finishPageSpans(page, endTime);
 		this.pages.delete(page);
+		this.unregisteredPages.add(page);
 	}
 
 	finishAll(endTime = new Date()): void {
@@ -86,6 +89,12 @@ export class BrowserPageTracker {
 		}
 
 		if (!previousUrl || previousUrl === "about:blank") {
+			if (
+				state.activeDocumentSpan.url === "about:blank" &&
+				isNavigatedUrl(url)
+			) {
+				this.startDocumentPageSpan(page, url, new Date());
+			}
 			return;
 		}
 
@@ -133,6 +142,75 @@ export class BrowserPageTracker {
 			spanId: this.traceContext.rootSpanId,
 			routeAssociation: "root",
 		};
+	}
+
+	/**
+	 * Re-resolves a request that initially fell back to `"root"` (for example,
+	 * a popup's initial document request emitted before Playwright linked the
+	 * popup's frame to its page). When the request is a main-frame navigation,
+	 * ensures the popup's document span exists and backdates its `startTime` to
+	 * cover the request.
+	 */
+	reconcileRootRequest(
+		request: Request,
+		requestStartTimeMs?: number,
+	):
+		| {
+				spanId: string;
+				routeAssociation: "active-route" | "active-page";
+		  }
+		| undefined {
+		const page = pageForRequest(request);
+		if (!page) {
+			return undefined;
+		}
+
+		const isMainNav = isMainFrameNavigationRequest(request);
+		const state = isMainNav ? this.stateFor(page) : this.pageStates.get(page);
+		if (!state) {
+			return undefined;
+		}
+
+		if (isMainNav) {
+			const startTime = validDateFromMs(requestStartTimeMs);
+			if (!state.activeDocumentSpan) {
+				if (this.unregisteredPages.has(page) || isPageClosed(page)) {
+					return undefined;
+				}
+				this.startDocumentPageSpan(
+					page,
+					request.url(),
+					startTime ?? new Date(),
+				);
+			} else if (
+				startTime &&
+				startTime.getTime() < state.activeDocumentSpan.span.startTime.getTime()
+			) {
+				state.activeDocumentSpan.span.startTime = startTime;
+			}
+			return state.activeDocumentSpan
+				? {
+						spanId: state.activeDocumentSpan.span.spanId,
+						routeAssociation: "active-page",
+					}
+				: undefined;
+		}
+
+		if (state.activeRouteSpan) {
+			return {
+				spanId: state.activeRouteSpan.span.spanId,
+				routeAssociation: "active-route",
+			};
+		}
+
+		if (state.activeDocumentSpan) {
+			return {
+				spanId: state.activeDocumentSpan.span.spanId,
+				routeAssociation: "active-page",
+			};
+		}
+
+		return undefined;
 	}
 
 	recordConsoleMessage(
@@ -278,6 +356,9 @@ export class BrowserPageTracker {
 		const existing = this.getActiveBrowserSpan(page);
 		if (existing) {
 			return existing;
+		}
+		if (this.unregisteredPages.has(page) || isPageClosed(page)) {
+			return undefined;
 		}
 		const url = safePageUrl(page) || "about:blank";
 		this.startDocumentPageSpan(page, url, time);
@@ -464,6 +545,21 @@ function safePageUrl(page: Page): string {
 	} catch {
 		return "";
 	}
+}
+
+function isPageClosed(page: Page): boolean {
+	try {
+		return typeof page.isClosed === "function" ? page.isClosed() : false;
+	} catch {
+		return false;
+	}
+}
+
+function validDateFromMs(ms: number | undefined): Date | undefined {
+	if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) {
+		return undefined;
+	}
+	return new Date(ms);
 }
 
 export function shouldCreateSameDocumentPageSpan(

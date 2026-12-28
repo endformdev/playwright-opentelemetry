@@ -9,7 +9,6 @@ import {
 import {
 	BrowserContextCapture,
 	PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
-	waitForSettledWithTimeout,
 } from "./browser-context-capture";
 import { BrowserPageTracker } from "./browser-page-tracker";
 import {
@@ -32,8 +31,6 @@ import {
 	type TestTraceContext,
 } from "./trace-context";
 
-export { PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS, waitForSettledWithTimeout };
-
 type TestTraceInfo = {
 	testId: string;
 	outputDir: string;
@@ -52,6 +49,8 @@ type PlaywrightOpentelemetryWorkerFixtures = {
 	_playwrightOpentelemetryApiRequests: void;
 	/** Listeners for contexts created from the worker's `browser` fixture. */
 	_playwrightOpentelemetryNewContexts: Set<(context: BrowserContext) => void>;
+	/** Open contexts created from the worker's `browser` fixture (including in `beforeAll`). */
+	_playwrightOpentelemetryLiveContexts: Set<BrowserContext>;
 };
 
 export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
@@ -94,14 +93,42 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			},
 			{ scope: "worker" },
 		],
+		_playwrightOpentelemetryLiveContexts: [
+			// oxlint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture dependencies
+			async ({}, use) => {
+				await use(new Set());
+			},
+			{ scope: "worker" },
+		],
 		// Tests can create contexts with `browser.newContext()` instead of using
 		// the `context` fixture. Browser's "context" event (public since
 		// Playwright 1.60) reports them to screenshot and browser event capture,
 		// and makes sure calls on their `request` are recorded.
 		browser: [
-			async ({ browser, _playwrightOpentelemetryNewContexts }, use) => {
+			async (
+				{
+					browser,
+					_playwrightOpentelemetryNewContexts,
+					_playwrightOpentelemetryLiveContexts,
+				},
+				use,
+			) => {
+				const trackLiveContext = (context: BrowserContext) => {
+					if (_playwrightOpentelemetryLiveContexts.has(context)) {
+						return;
+					}
+					_playwrightOpentelemetryLiveContexts.add(context);
+					context.once("close", () => {
+						_playwrightOpentelemetryLiveContexts.delete(context);
+					});
+				};
+				for (const context of browser.contexts()) {
+					captureApiRequests(context.request);
+					trackLiveContext(context);
+				}
 				const onContext = (context: BrowserContext) => {
 					captureApiRequests(context.request);
+					trackLiveContext(context);
 					for (const listener of _playwrightOpentelemetryNewContexts) {
 						listener(context);
 					}
@@ -109,6 +136,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				browser.on("context", onContext);
 				await use(browser);
 				browser.off("context", onContext);
+				_playwrightOpentelemetryLiveContexts.clear();
 			},
 			{ scope: "worker" },
 		],
@@ -174,6 +202,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					testTraceContext,
 					browserPageTracker,
 					_playwrightOpentelemetryNewContexts: newContexts,
+					_playwrightOpentelemetryLiveContexts: liveContexts,
 				},
 				use,
 			) => {
@@ -189,6 +218,11 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					void capture.addContext(context);
 				};
 				newContexts.add(addContext);
+				// Attach to any contexts already open on the worker's browser (for
+				// example created in `beforeAll` or a worker-scoped fixture).
+				await Promise.all(
+					Array.from(liveContexts, (context) => capture.addContext(context)),
+				);
 				try {
 					await use(capture);
 				} finally {

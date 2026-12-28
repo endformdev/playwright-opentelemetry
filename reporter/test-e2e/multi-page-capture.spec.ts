@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import path from "node:path";
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { test as base } from "../dist/fixture.mjs";
 import type { PlaywrightOtelFixtureSpansAttachment } from "../src/fixture/trace-context";
 import {
@@ -104,6 +104,20 @@ test("captures failed requests, console errors, page errors, and SPA routes in a
 			.toBe(true);
 		await popup.close();
 
+		// 3. Popup opened via <a target="_blank">
+		const blankTargetPromise = page.waitForEvent("popup");
+		await page.click("#open-blank-target");
+		const blankTarget = await blankTargetPromise;
+		await blankTarget.waitForSelector("#blank-target-ready");
+		await expect
+			.poll(() =>
+				testTraceContext.spans.some(
+					(span) => span.attributes["url.path"] === "/api/blank-target-missing",
+				),
+			)
+			.toBe(true);
+		await blankTarget.close();
+
 		assertFlushedSpans((spans) => {
 			const mainPageSpan = spans.find(
 				(span) =>
@@ -125,11 +139,17 @@ test("captures failed requests, console errors, page errors, and SPA routes in a
 					span.name === "browser.page" &&
 					span.attributes["url.path"] === "/popup",
 			);
+			const blankTargetPageSpan = spans.find(
+				(span) =>
+					span.name === "browser.page" &&
+					span.attributes["url.path"] === "/blank-target",
+			);
 
 			expect(mainPageSpan).toBeDefined();
 			expect(tab2PageSpan).toBeDefined();
 			expect(tab2RouteSpan).toBeDefined();
 			expect(popupPageSpan).toBeDefined();
+			expect(blankTargetPageSpan).toBeDefined();
 
 			// Distinct page IDs and properly closed page spans.
 			expect(
@@ -137,8 +157,9 @@ test("captures failed requests, console errors, page errors, and SPA routes in a
 					mainPageSpan?.attributes["browser.page.id"],
 					tab2PageSpan?.attributes["browser.page.id"],
 					popupPageSpan?.attributes["browser.page.id"],
+					blankTargetPageSpan?.attributes["browser.page.id"],
 				]).size,
-			).toBe(3);
+			).toBe(4);
 			expect(
 				Date.parse(tab2PageSpan!.endTime) - Date.parse(tab2PageSpan!.startTime),
 			).toBeGreaterThan(0);
@@ -187,8 +208,26 @@ test("captures failed requests, console errors, page errors, and SPA routes in a
 			);
 			expect(tab2PageErrors).toHaveLength(1);
 
-			// Popup: 404 request, traceparent, unconsumed no-store POST flushed on
-			// popup close, early startup console error (once), page error (once).
+			// Popup: document request parented to popup page span (with backdated
+			// startTime), 404 request, traceparent, no-store POST, early startup
+			// console error (once), page error (once).
+			const popupDocRequest = spans.find(
+				(span) =>
+					span.name === "HTTP GET" && span.attributes["url.path"] === "/popup",
+			);
+			expect(popupDocRequest).toEqual(
+				expect.objectContaining({
+					parentSpanId: popupPageSpan?.spanId,
+					attributes: expect.objectContaining({
+						"http.response.status_code": 200,
+						"browser.request.route_association": "active-page",
+					}),
+				}),
+			);
+			expect(Date.parse(popupPageSpan!.startTime)).toBeLessThanOrEqual(
+				Date.parse(popupDocRequest!.startTime),
+			);
+
 			const popupMissing = spans.find(
 				(span) => span.attributes["url.path"] === "/api/popup-missing",
 			);
@@ -232,6 +271,54 @@ test("captures failed requests, console errors, page errors, and SPA routes in a
 					event.attributes?.["exception.message"] === "popup page error",
 			);
 			expect(popupPageErrors).toHaveLength(1);
+
+			// target="_blank": document request, 404 fetch, console error, page error.
+			const blankTargetDocRequest = spans.find(
+				(span) =>
+					span.name === "HTTP GET" &&
+					span.attributes["url.path"] === "/blank-target",
+			);
+			expect(blankTargetDocRequest).toEqual(
+				expect.objectContaining({
+					parentSpanId: blankTargetPageSpan?.spanId,
+					attributes: expect.objectContaining({
+						"http.response.status_code": 200,
+						"browser.request.route_association": "active-page",
+					}),
+				}),
+			);
+			expect(Date.parse(blankTargetPageSpan!.startTime)).toBeLessThanOrEqual(
+				Date.parse(blankTargetDocRequest!.startTime),
+			);
+			const blankTargetMissing = spans.find(
+				(span) => span.attributes["url.path"] === "/api/blank-target-missing",
+			);
+			expect(blankTargetMissing).toEqual(
+				expect.objectContaining({
+					name: "HTTP GET",
+					parentSpanId: blankTargetPageSpan?.spanId,
+					status: { code: 2 },
+					attributes: expect.objectContaining({
+						"http.response.status_code": 404,
+						"error.type": "404",
+					}),
+				}),
+			);
+			expect(
+				blankTargetPageSpan!.events.filter(
+					(event) =>
+						event.name === "log" &&
+						event.attributes?.message === "blank-target console error",
+				),
+			).toHaveLength(1);
+			expect(
+				blankTargetPageSpan!.events.filter(
+					(event) =>
+						event.name === "exception" &&
+						event.attributes?.["exception.message"] ===
+							"blank-target page error",
+				),
+			).toHaveLength(1);
 		});
 	} finally {
 		await closeServer(server);
@@ -313,6 +400,88 @@ test("captures failed requests, console errors, page errors, and traceparent in 
 	}
 });
 
+test.describe.serial("beforeAll shared browser.newPage() context", () => {
+	let server: Server;
+	let sharedPage: Page;
+	const receivedTraceparents = new Map<string, string | string[] | undefined>();
+
+	test.beforeAll(async ({ browser }) => {
+		server = await startFixtureServer(receivedTraceparents);
+		sharedPage = await browser.newPage();
+		await sharedPage.goto(`${serverBaseUrl(server)}/shared-before-all`);
+	});
+
+	test.afterAll(async () => {
+		await sharedPage?.context().close();
+		if (server) {
+			await closeServer(server);
+		}
+	});
+
+	for (const step of ["first", "second"] as const) {
+		test(`captures activity in ${step} serial test on a beforeAll page`, async ({
+			testTraceContext,
+			assertFlushedSpans,
+		}) => {
+			const pageErrorPromise = sharedPage.waitForEvent("pageerror");
+			const status = await sharedPage.evaluate(async (label) => {
+				console.error(`beforeAll ${label} console error`);
+				const res = await fetch(`/api/before-all-${label}-missing`);
+				setTimeout(() => {
+					throw new Error(`beforeAll ${label} page error`);
+				}, 0);
+				return res.status;
+			}, step);
+			expect(status).toBe(404);
+			await pageErrorPromise;
+
+			assertFlushedSpans((spans) => {
+				const pageSpan = spans.find(
+					(span) =>
+						span.name === "browser.page" &&
+						span.attributes["url.path"] === "/shared-before-all",
+				);
+				expect(pageSpan).toBeDefined();
+
+				const missing = spans.find(
+					(span) =>
+						span.attributes["url.path"] === `/api/before-all-${step}-missing`,
+				);
+				expect(missing).toEqual(
+					expect.objectContaining({
+						name: "HTTP GET",
+						parentSpanId: pageSpan?.spanId,
+						status: { code: 2 },
+						attributes: expect.objectContaining({
+							"http.response.status_code": 404,
+							"error.type": "404",
+						}),
+					}),
+				);
+				expect(
+					receivedTraceparents.get(`/api/before-all-${step}-missing`),
+				).toBe(`00-${testTraceContext.traceId}-${missing?.spanId}-01`);
+
+				expect(
+					pageSpan!.events.filter(
+						(event) =>
+							event.name === "log" &&
+							event.attributes?.message === `beforeAll ${step} console error`,
+					),
+				).toHaveLength(1);
+				expect(
+					pageSpan!.events.filter(
+						(event) =>
+							event.name === "exception" &&
+							event.attributes?.["exception.message"] ===
+								`beforeAll ${step} page error`,
+					),
+				).toHaveLength(1);
+			});
+		});
+	}
+});
+
 function startFixtureServer(
 	receivedTraceparents: Map<string, string | string[] | undefined>,
 ): Promise<Server> {
@@ -323,14 +492,33 @@ function startFixtureServer(
 		if (urlPath === "/main") {
 			response.writeHead(200, { "content-type": "text/html" });
 			response.end(
-				'<!doctype html><body><button id="open-popup" onclick="window.open(\'/popup\')">Open popup</button></body>',
+				'<!doctype html><body><button id="open-popup" onclick="window.open(\'/popup\')">Open popup</button><a id="open-blank-target" href="/blank-target" target="_blank">Open blank target</a></body>',
 			);
 			return;
 		}
 
-		if (urlPath === "/tab-2" || urlPath === "/custom-context") {
+		if (
+			urlPath === "/tab-2" ||
+			urlPath === "/custom-context" ||
+			urlPath === "/shared-before-all"
+		) {
 			response.writeHead(200, { "content-type": "text/html" });
 			response.end(`<!doctype html><body><h1>${urlPath}</h1></body>`);
+			return;
+		}
+
+		if (urlPath === "/blank-target") {
+			response.writeHead(200, { "content-type": "text/html" });
+			response.end(`<!doctype html><body><script>
+				console.error("blank-target console error");
+				setTimeout(() => { throw new Error("blank-target page error"); }, 0);
+				fetch("/api/blank-target-missing").then((r) => r.text()).then(() => {
+					const el = document.createElement("div");
+					el.id = "blank-target-ready";
+					el.textContent = "ready";
+					document.body.appendChild(el);
+				});
+			</script></body>`);
 			return;
 		}
 

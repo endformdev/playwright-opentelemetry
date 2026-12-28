@@ -17,7 +17,7 @@ import {
 	storeRequestTraceContext,
 } from "./network-propagator";
 import { fixtureCaptureRequestResponse } from "./request-response-capture";
-import type { TestTraceContext } from "./trace-context";
+import type { FixtureSpan, TestTraceContext } from "./trace-context";
 
 /**
  * Max time fixture teardown waits for in-flight network captures to finish
@@ -69,13 +69,21 @@ interface TrackedPage {
  * Captures network requests, console messages, page errors, and navigations
  * across every browser context and page opened during a test (main `page`
  * fixture, additional tabs via `context.newPage()`, popups, and contexts from
- * `browser.newContext()` / `browser.newPage()`).
+ * `browser.newContext()` / `browser.newPage()`, including contexts created in
+ * `beforeAll` or worker-scoped fixtures).
  */
 export class BrowserContextCapture {
 	private readonly contexts = new Map<BrowserContext, TrackedContext>();
 	private readonly pages = new Map<Page, TrackedPage>();
-	private readonly seenConsoleMessages = new WeakSet<ConsoleMessage>();
-	private readonly seenPageErrors = new WeakSet<Error>();
+	private readonly seenConsoleMessages = new WeakMap<
+		Page,
+		WeakSet<ConsoleMessage>
+	>();
+	private readonly seenPageErrors = new WeakMap<Page, WeakSet<Error>>();
+	private readonly unresolvedRootRequests = new Map<
+		Request,
+		FixtureSpan | undefined
+	>();
 	private readonly inFlightCaptures = new Set<Promise<void>>();
 	private stopped = false;
 
@@ -113,6 +121,9 @@ export class BrowserContextCapture {
 				parentSpanId: networkParent.spanId,
 				routeAssociation: networkParent.routeAssociation,
 			});
+			if (networkParent.routeAssociation === "root") {
+				this.unresolvedRootRequests.set(request, undefined);
+			}
 		};
 
 		const onResponse = (response: Response) => {
@@ -157,6 +168,21 @@ export class BrowserContextCapture {
 			this.detachContext(context, { contextClosed: true });
 		};
 
+		let routeHandler: RouteHandler | undefined;
+		let routeInstalled = Promise.resolve();
+		const tracked: TrackedContext = {
+			pendingRequests,
+			routeInstalled,
+			routeHandler,
+			onRequest,
+			onResponse,
+			onRequestCompleted,
+			onConsole,
+			onWebError,
+			onPage,
+			onClose,
+		};
+
 		context.on("request", onRequest);
 		context.on("response", onResponse);
 		context.on("requestfinished", onRequestCompleted);
@@ -167,8 +193,10 @@ export class BrowserContextCapture {
 		context.on("page", onPage);
 		context.on("close", onClose);
 
-		let routeHandler: RouteHandler | undefined;
-		let routeInstalled = Promise.resolve();
+		// Register before installing the route so listeners are always detachable
+		// even if `context.route` throws synchronously (for example in mocks).
+		this.contexts.set(context, tracked);
+
 		// Installing any route can disable the browser's HTTP cache.
 		if (this.options.propagateTraceHeaders) {
 			routeHandler = async (route, request) => {
@@ -186,25 +214,18 @@ export class BrowserContextCapture {
 
 				await route.fallback();
 			};
-			routeInstalled = Promise.resolve(context.route("**", routeHandler))
-				.then(() => {})
-				.catch(() => {
-					// The context can close before route registration completes.
-				});
+			tracked.routeHandler = routeHandler;
+			try {
+				routeInstalled = Promise.resolve(context.route("**", routeHandler))
+					.then(() => {})
+					.catch(() => {
+						// The context can close before route registration completes.
+					});
+			} catch {
+				routeInstalled = Promise.resolve();
+			}
+			tracked.routeInstalled = routeInstalled;
 		}
-
-		this.contexts.set(context, {
-			pendingRequests,
-			routeInstalled,
-			routeHandler,
-			onRequest,
-			onResponse,
-			onRequestCompleted,
-			onConsole,
-			onWebError,
-			onPage,
-			onClose,
-		});
 
 		for (const page of safeContextPages(context)) {
 			this.addPage(context, page);
@@ -215,33 +236,44 @@ export class BrowserContextCapture {
 
 	/**
 	 * Flushes pending responses for `context`, detaches its listeners, and waits
-	 * up to `timeoutMs` for in-flight captures to settle before Playwright closes
-	 * the context and its pages.
+	 * up to `timeoutMs` for in-flight captures and route cleanup to settle
+	 * before Playwright closes the context and its pages.
 	 */
 	async flushAndDetachContext(
 		context: BrowserContext,
 		timeoutMs: number = PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
 	): Promise<void> {
-		this.detachContext(context, { contextClosed: false });
-		if (this.inFlightCaptures.size > 0) {
-			await waitForSettledWithTimeout(this.inFlightCaptures, timeoutMs);
+		const unroute = this.detachContext(context, { contextClosed: false });
+		const pending: Promise<void>[] = [...this.inFlightCaptures];
+		if (unroute) {
+			pending.push(unroute);
+		}
+		if (pending.length > 0) {
+			await waitForSettledWithTimeout(pending, timeoutMs);
 		}
 	}
 
 	/**
 	 * Stops capturing across all remaining contexts and waits up to `timeoutMs`
-	 * for in-flight network captures to finish before fixture spans are flushed.
+	 * for in-flight network captures and route cleanup to finish before fixture
+	 * spans are flushed.
 	 */
 	async stop(
 		timeoutMs: number = PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
 	): Promise<void> {
 		this.stopped = true;
-		for (const context of [...this.contexts.keys()]) {
-			this.detachContext(context, { contextClosed: false });
+		const unroutes: Promise<void>[] = [];
+		for (const context of Array.from(this.contexts.keys())) {
+			const unroute = this.detachContext(context, { contextClosed: false });
+			if (unroute) {
+				unroutes.push(unroute);
+			}
 		}
-		if (this.inFlightCaptures.size > 0) {
-			await waitForSettledWithTimeout(this.inFlightCaptures, timeoutMs);
+		const pending: Promise<void>[] = [...this.inFlightCaptures, ...unroutes];
+		if (pending.length > 0) {
+			await waitForSettledWithTimeout(pending, timeoutMs);
 		}
+		this.unresolvedRootRequests.clear();
 	}
 
 	private addPage(context: BrowserContext, page: Page): void {
@@ -254,12 +286,13 @@ export class BrowserContextCapture {
 		}
 
 		this.browserPageTracker.registerPage(page);
+		this.reconcileUnresolvedRootRequests();
 
 		const onClose = () => {
 			this.detachPage(page, { flushPendingRequests: true });
 		};
-		// Kept alongside context.on("console") for Playwright < 1.56 (where
-		// BrowserContext doesn't emit "console") and for service worker console
+		// Kept alongside context.on("console") for older Playwright versions where
+		// BrowserContext does not emit "console" and for service worker console
 		// messages that Playwright dispatches to matching pages.
 		const onConsole = (message: ConsoleMessage) => {
 			this.recordConsoleMessage(page, message);
@@ -270,6 +303,7 @@ export class BrowserContextCapture {
 		const onFrameNavigated = (frame: Frame) => {
 			if (frame === page.mainFrame()) {
 				this.browserPageTracker.handleFrameNavigated(page, frame.url());
+				this.reconcileUnresolvedRootRequests();
 			}
 		};
 
@@ -320,10 +354,10 @@ export class BrowserContextCapture {
 	private detachContext(
 		context: BrowserContext,
 		options: { contextClosed: boolean },
-	): void {
+	): Promise<void> | undefined {
 		const tracked = this.contexts.get(context);
 		if (!tracked) {
-			return;
+			return undefined;
 		}
 		this.contexts.delete(context);
 
@@ -336,16 +370,21 @@ export class BrowserContextCapture {
 		context.off("page", tracked.onPage);
 		context.off("close", tracked.onClose);
 
+		let unroute: Promise<void> | undefined;
 		if (
 			!options.contextClosed &&
 			tracked.routeHandler &&
 			typeof context.unroute === "function"
 		) {
-			void Promise.resolve(context.unroute("**", tracked.routeHandler)).catch(
-				() => {
-					// Context may already be closing.
-				},
-			);
+			try {
+				unroute = Promise.resolve(context.unroute("**", tracked.routeHandler))
+					.then(() => {})
+					.catch(() => {
+						// Context may already be closing.
+					});
+			} catch {
+				// Ignore synchronous errors from mock or closed contexts.
+			}
 		}
 
 		for (const [request, response] of tracked.pendingRequests) {
@@ -353,19 +392,31 @@ export class BrowserContextCapture {
 			this.capture(request, response);
 		}
 
-		for (const [page, pageState] of [...this.pages.entries()]) {
+		for (const [page, pageState] of Array.from(this.pages.entries())) {
 			if (pageState.context === context) {
 				this.detachPage(page, { flushPendingRequests: false });
 			}
 		}
+
+		return unroute;
 	}
 
 	private capture(request: Request, response: Response): void {
+		if (this.unresolvedRootRequests.has(request)) {
+			this.tryReconcileRootRequest(request);
+		}
+
 		const pending = fixtureCaptureRequestResponse({
 			request,
 			response,
 			traceContext: this.traceContext,
 		})
+			.then((span) => {
+				if (span && this.unresolvedRootRequests.has(request)) {
+					this.unresolvedRootRequests.set(request, span);
+					this.tryReconcileRootRequest(request);
+				}
+			})
 			.catch(() => {
 				// Capture can race with page teardown; never fail the test on it.
 			})
@@ -375,24 +426,78 @@ export class BrowserContextCapture {
 		this.inFlightCaptures.add(pending);
 	}
 
+	private reconcileUnresolvedRootRequests(): void {
+		for (const request of Array.from(this.unresolvedRootRequests.keys())) {
+			this.tryReconcileRootRequest(request);
+		}
+	}
+
+	private tryReconcileRootRequest(request: Request): void {
+		const requestContext = this.traceContext.requestContexts.get(request);
+		if (!requestContext || requestContext.routeAssociation !== "root") {
+			this.unresolvedRootRequests.delete(request);
+			return;
+		}
+
+		const startTimeMs = safeRequestStartTimeMs(request);
+		const resolved = this.browserPageTracker.reconcileRootRequest(
+			request,
+			startTimeMs,
+		);
+		if (!resolved) {
+			return;
+		}
+
+		requestContext.parentSpanId = resolved.spanId;
+		requestContext.routeAssociation = resolved.routeAssociation;
+
+		const emittedSpan = this.unresolvedRootRequests.get(request);
+		if (emittedSpan) {
+			emittedSpan.parentSpanId = resolved.spanId;
+			emittedSpan.attributes["browser.request.route_association"] =
+				resolved.routeAssociation;
+		}
+		this.unresolvedRootRequests.delete(request);
+	}
+
 	private recordConsoleMessage(page: Page, message: ConsoleMessage): void {
 		if (typeof message === "object" && message !== null) {
-			if (this.seenConsoleMessages.has(message)) {
+			let seen = this.seenConsoleMessages.get(page);
+			if (!seen) {
+				seen = new WeakSet<ConsoleMessage>();
+				this.seenConsoleMessages.set(page, seen);
+			}
+			if (seen.has(message)) {
 				return;
 			}
-			this.seenConsoleMessages.add(message);
+			seen.add(message);
 		}
 		this.browserPageTracker.recordConsoleMessage(page, message);
 	}
 
 	private recordPageError(page: Page, error: Error): void {
 		if (typeof error === "object" && error !== null) {
-			if (this.seenPageErrors.has(error)) {
+			let seen = this.seenPageErrors.get(page);
+			if (!seen) {
+				seen = new WeakSet<Error>();
+				this.seenPageErrors.set(page, seen);
+			}
+			if (seen.has(error)) {
 				return;
 			}
-			this.seenPageErrors.add(error);
+			seen.add(error);
 		}
 		this.browserPageTracker.recordPageError(page, error);
+	}
+}
+
+function safeRequestStartTimeMs(request: Request): number | undefined {
+	try {
+		return typeof request.timing === "function"
+			? request.timing().startTime
+			: undefined;
+	} catch {
+		return undefined;
 	}
 }
 

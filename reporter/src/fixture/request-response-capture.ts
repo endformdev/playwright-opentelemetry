@@ -248,14 +248,14 @@ export async function fixtureCaptureRequestResponse({
 	request,
 	response,
 	traceContext,
-}: FixtureCaptureOptions): Promise<void> {
+}: FixtureCaptureOptions): Promise<FixtureSpan | undefined> {
 	const url = request.url();
 	const method = request.method();
 	const statusCode = response.status();
 	const requestTraceContext = traceContext.requestContexts.get(request);
 
 	if (!requestTraceContext) {
-		return;
+		return undefined;
 	}
 
 	// Get timing information from the request
@@ -352,6 +352,7 @@ export async function fixtureCaptureRequestResponse({
 	};
 
 	traceContext.addSpan(networkSpan);
+	return networkSpan;
 }
 
 function readSyncHeaders(

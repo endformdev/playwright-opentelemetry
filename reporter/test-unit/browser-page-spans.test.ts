@@ -567,6 +567,63 @@ describe("fixture browser span hierarchy", () => {
 		);
 		expect(traceContext.spans[0].events).toHaveLength(2);
 	});
+
+	it("replaces a lazy about:blank document span when a non-network data: navigation commits", () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const page = createPage("about:blank");
+		tracker.registerPage(page);
+
+		const t0 = new Date("2025-11-06T10:00:00.050Z");
+		tracker.recordConsoleMessage(
+			page,
+			createConsoleMessage({ type: "log", text: "blank log" }),
+			t0,
+		);
+
+		tracker.handleFrameNavigated(page, "data:text/html,<h1>Hello</h1>");
+		tracker.recordConsoleMessage(
+			page,
+			createConsoleMessage({ type: "error", text: "data log" }),
+			new Date("2025-11-06T10:00:00.150Z"),
+		);
+
+		expect(traceContext.spans).toHaveLength(2);
+		expect(traceContext.spans[0]).toEqual(
+			expect.objectContaining({
+				name: "browser.page",
+				attributes: expect.objectContaining({
+					"url.full": "about:blank",
+				}),
+			}),
+		);
+		expect(traceContext.spans[0].events).toHaveLength(1);
+		expect(traceContext.spans[1]).toEqual(
+			expect.objectContaining({
+				name: "browser.page",
+				attributes: expect.objectContaining({
+					"url.full": "data:text/html,<h1>Hello</h1>",
+				}),
+			}),
+		);
+		expect(traceContext.spans[1].events).toHaveLength(1);
+	});
+
+	it("does not resurrect a browser.page span for an unregistered or closed page", () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const page = createPage("about:blank");
+		tracker.registerPage(page);
+		tracker.unregisterPage(page);
+
+		tracker.recordConsoleMessage(
+			page,
+			createConsoleMessage({ type: "error", text: "late after close" }),
+		);
+		tracker.recordPageError(page, new Error("late error after close"));
+
+		expect(traceContext.spans).toHaveLength(0);
+	});
 });
 
 async function captureNetworkRequest(

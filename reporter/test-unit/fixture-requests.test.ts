@@ -1012,6 +1012,163 @@ describe("browser context capture", () => {
 		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
 	});
 
+	it("detaches listeners cleanly even if context.route throws synchronously", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: true,
+		});
+		const context = createEventContext({
+			route: () => {
+				throw new Error("sync route error");
+			},
+		});
+
+		await expect(capture.addContext(context.context)).resolves.toBeUndefined();
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+		const lateRequest = createRequest(
+			"https://example.com/late",
+			{},
+			{ method: "POST" },
+		);
+		context.emit("request", lateRequest);
+		context.emit("response", createResponse(200, {}, lateRequest));
+		context.emit("requestfinished", lateRequest);
+		await Promise.resolve();
+
+		expect(traceContext.spans).toHaveLength(0);
+	});
+
+	it("records a shared service worker console message on every matching tab while still deduplicating context+page delivery on one tab", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: false,
+		});
+		const context = createEventContext();
+		const tab1 = createEventPage("https://example.com/app/1");
+		const tab2 = createEventPage("https://example.com/app/2");
+		await capture.addContext(context.context);
+		context.emit("page", tab1.page);
+		context.emit("page", tab2.page);
+
+		// Service worker message forwarded by Playwright as the same ConsoleMessage object to both tabs.
+		const swMessage = {
+			type: () => "error",
+			text: () => "sw error",
+			page: () => null,
+			location: () => ({
+				url: "https://example.com/sw.js",
+				lineNumber: 3,
+				columnNumber: 0,
+			}),
+		} as unknown as ConsoleMessage;
+
+		tab1.emit("console", swMessage);
+		tab2.emit("console", swMessage);
+		context.emit("console", swMessage);
+
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+		const tab1Span = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/app/1",
+		);
+		const tab2Span = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/app/2",
+		);
+		expect(tab1Span?.events).toHaveLength(1);
+		expect(tab2Span?.events).toHaveLength(1);
+	});
+
+	it.each(["before-capture", "after-capture"] as const)(
+		"reconciles a popup's initial document request with its browser.page span when page registration runs %s",
+		async (order) => {
+			const traceContext = createTraceContext();
+			const tracker = new BrowserPageTracker(traceContext);
+			const capture = new BrowserContextCapture(traceContext, tracker, {
+				propagateTraceHeaders: false,
+			});
+			const context = createEventContext();
+			await capture.addContext(context.context);
+
+			const popup = createEventPage("https://example.com/popup");
+			let frameReady = false;
+			const requestStartMs = Date.now() - 500;
+			const docReq = {
+				...createRequest(
+					"https://example.com/popup",
+					{},
+					{
+						method: "GET",
+						resourceType: "document",
+						isNavigationRequest: true,
+						timing: {
+							startTime: requestStartMs,
+							responseStart: 5,
+							responseEnd: 10,
+						},
+					},
+				),
+				frame: () => {
+					if (!frameReady) {
+						throw new Error(
+							"Frame for this navigation request is not available",
+						);
+					}
+					return popup.page.mainFrame();
+				},
+			} as unknown as Request;
+			const docRes = createResponse(
+				200,
+				{ "content-type": "text/html" },
+				docReq,
+			);
+
+			// Request starts before Playwright exposes the popup page.
+			context.emit("request", docReq);
+			const initialSpanId = traceContext.requestContexts.get(docReq)?.spanId;
+			expect(initialSpanId).toBeDefined();
+
+			if (order === "before-capture") {
+				frameReady = true;
+				context.emit("page", popup.page);
+				context.emit("response", docRes);
+				context.emit("requestfinished", docReq);
+			} else {
+				context.emit("response", docRes);
+				context.emit("requestfinished", docReq);
+				await Promise.resolve();
+				await Promise.resolve();
+				frameReady = true;
+				context.emit("page", popup.page);
+			}
+
+			await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+			const popupPageSpan = traceContext.spans.find(
+				(span) =>
+					span.name === "browser.page" &&
+					span.attributes["url.path"] === "/popup",
+			);
+			const docHttpSpan = traceContext.spans.find(
+				(span) =>
+					span.name === "HTTP GET" && span.attributes["url.path"] === "/popup",
+			);
+
+			expect(popupPageSpan).toBeDefined();
+			expect(docHttpSpan).toBeDefined();
+			expect(docHttpSpan?.spanId).toBe(initialSpanId);
+			expect(docHttpSpan?.parentSpanId).toBe(popupPageSpan?.spanId);
+			expect(docHttpSpan?.attributes["browser.request.route_association"]).toBe(
+				"active-page",
+			);
+			expect(popupPageSpan!.startTime.getTime()).toBeLessThanOrEqual(
+				requestStartMs,
+			);
+		},
+	);
+
 	it("gives up waiting for stalled teardown work after PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS", async () => {
 		vi.useFakeTimers();
 		try {
