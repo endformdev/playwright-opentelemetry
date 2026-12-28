@@ -35,8 +35,12 @@ export class BrowserPageTracker {
 	constructor(private readonly traceContext: TestTraceContext) {}
 
 	registerPage(page: Page): void {
-		this.stateFor(page);
+		const state = this.stateFor(page);
 		this.pages.add(page);
+		const url = safePageUrl(page);
+		if (!state.activeDocumentSpan && isNavigatedUrl(url)) {
+			this.startDocumentPageSpan(page, url, new Date());
+		}
 	}
 
 	/** The `browser.page.id` used for this page's spans and screenshots. */
@@ -73,6 +77,13 @@ export class BrowserPageTracker {
 		const state = this.stateFor(page);
 		const previousUrl = state.lastUrl;
 		state.lastUrl = url;
+
+		if (!state.activeDocumentSpan) {
+			if (isNavigatedUrl(url)) {
+				this.startDocumentPageSpan(page, url, new Date());
+			}
+			return;
+		}
 
 		if (!previousUrl || previousUrl === "about:blank") {
 			return;
@@ -129,7 +140,7 @@ export class BrowserPageTracker {
 		message: ConsoleMessage,
 		time = new Date(),
 	): void {
-		const activeSpan = this.getActiveBrowserSpan(page);
+		const activeSpan = this.ensureActiveBrowserSpan(page, time);
 		if (!activeSpan) {
 			return;
 		}
@@ -158,7 +169,7 @@ export class BrowserPageTracker {
 	}
 
 	recordPageError(page: Page, error: Error, time = new Date()): void {
-		const activeSpan = this.getActiveBrowserSpan(page);
+		const activeSpan = this.ensureActiveBrowserSpan(page, time);
 		if (!activeSpan) {
 			return;
 		}
@@ -187,6 +198,7 @@ export class BrowserPageTracker {
 		startTime: Date,
 	): void {
 		const state = this.stateFor(page);
+		this.pages.add(page);
 		this.finishPageSpans(page, startTime);
 		state.documentIndex += 1;
 		state.routeIndex = -1;
@@ -214,6 +226,7 @@ export class BrowserPageTracker {
 		startTime: Date,
 	): void {
 		const state = this.stateFor(page);
+		this.pages.add(page);
 		this.finishRouteSpan(state, startTime);
 
 		const span = this.createBrowserSpan({
@@ -258,6 +271,19 @@ export class BrowserPageTracker {
 		return state?.activeRouteSpan?.span ?? state?.activeDocumentSpan?.span;
 	}
 
+	private ensureActiveBrowserSpan(
+		page: Page,
+		time: Date,
+	): FixtureSpan | undefined {
+		const existing = this.getActiveBrowserSpan(page);
+		if (existing) {
+			return existing;
+		}
+		const url = safePageUrl(page) || "about:blank";
+		this.startDocumentPageSpan(page, url, time);
+		return this.getActiveBrowserSpan(page);
+	}
+
 	private stateFor(page: Page): PageState {
 		const existing = this.pageStates.get(page);
 		if (existing) {
@@ -266,7 +292,7 @@ export class BrowserPageTracker {
 
 		const state = {
 			pageId: `page-${this.nextPageId++}`,
-			lastUrl: page.url(),
+			lastUrl: safePageUrl(page),
 			documentIndex: -1,
 			routeIndex: -1,
 		};
@@ -410,7 +436,7 @@ function isMainFrameNavigationRequest(request: Request): boolean {
 	}
 }
 
-function pageForRequest(request: Request): Page | undefined {
+export function pageForRequest(request: Request): Page | undefined {
 	try {
 		return request.frame().page();
 	} catch {
@@ -425,6 +451,18 @@ function stripHash(url: string): string {
 		return parsed.toString();
 	} catch {
 		return url.split("#")[0] ?? url;
+	}
+}
+
+function isNavigatedUrl(url: string): boolean {
+	return Boolean(url) && url !== "about:blank";
+}
+
+function safePageUrl(page: Page): string {
+	try {
+		return typeof page.url === "function" ? page.url() : "";
+	} catch {
+		return "";
 	}
 }
 

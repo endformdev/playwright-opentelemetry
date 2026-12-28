@@ -487,6 +487,86 @@ describe("fixture browser span hierarchy", () => {
 			),
 		).toBe(false);
 	});
+
+	it("finishes document spans started before registerPage was called", () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const page = createPage("about:blank");
+
+		tracker.startDocumentNavigation(
+			createRequest({
+				page,
+				url: "https://example.com/popup",
+				isNavigationRequest: true,
+			}),
+		);
+
+		const endTime = new Date(traceContext.spans[0].startTime.getTime() + 1_000);
+		tracker.finishAll(endTime);
+
+		expect(traceContext.spans[0].endTime).toEqual(endTime);
+	});
+
+	it("starts a document span when a popup is registered already navigated or commits via framenavigated", () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+
+		// Case 1: popup already navigated when context.on("page") fires
+		const navigatedPopup = createPage("https://example.com/popup-a");
+		tracker.registerPage(navigatedPopup);
+
+		// Case 2: popup still at about:blank when registered, then commits via framenavigated
+		const pendingPopup = createPage("about:blank");
+		tracker.registerPage(pendingPopup);
+		tracker.handleFrameNavigated(pendingPopup, "https://example.com/popup-b");
+
+		expect(traceContext.spans).toEqual([
+			expect.objectContaining({
+				name: "browser.page",
+				attributes: expect.objectContaining({
+					"browser.page.id": "page-0",
+					"url.full": "https://example.com/popup-a",
+				}),
+			}),
+			expect.objectContaining({
+				name: "browser.page",
+				attributes: expect.objectContaining({
+					"browser.page.id": "page-1",
+					"url.full": "https://example.com/popup-b",
+				}),
+			}),
+		]);
+	});
+
+	it("lazily starts a browser.page span when console or pageerror fires on an about:blank page", () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const page = createPage("about:blank");
+		tracker.registerPage(page);
+
+		const time = new Date("2025-11-06T10:00:00.050Z");
+		tracker.recordConsoleMessage(
+			page,
+			createConsoleMessage({
+				type: "error",
+				text: "about:blank console error",
+			}),
+			time,
+		);
+		tracker.recordPageError(page, new Error("about:blank boom"), time);
+
+		expect(traceContext.spans).toHaveLength(1);
+		expect(traceContext.spans[0]).toEqual(
+			expect.objectContaining({
+				name: "browser.page",
+				attributes: expect.objectContaining({
+					"browser.page.id": "page-0",
+					"url.full": "about:blank",
+				}),
+			}),
+		);
+		expect(traceContext.spans[0].events).toHaveLength(2);
+	});
 });
 
 async function captureNetworkRequest(

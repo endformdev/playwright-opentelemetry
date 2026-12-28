@@ -1,21 +1,17 @@
 import path from "node:path";
-import type {
-	BrowserContext,
-	Request,
-	Response,
-	test as base,
-} from "@playwright/test";
+import type { BrowserContext, test as base } from "@playwright/test";
 import type { CapturedApiRequest } from "../shared/api-requests";
 import { supportsScreencastScreenshots } from "../shared/screencast-screenshots";
 import {
 	resolvePlaywrightOpentelemetryConfig,
 	type PlaywrightOpentelemetryUseOptions,
 } from "../shared/config";
-import { BrowserPageTracker } from "./browser-page-tracker";
 import {
-	propagateRouteTraceHeaders,
-	storeRequestTraceContext,
-} from "./network-propagator";
+	BrowserContextCapture,
+	PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
+	waitForSettledWithTimeout,
+} from "./browser-context-capture";
+import { BrowserPageTracker } from "./browser-page-tracker";
 import {
 	captureApiRequests,
 	captureNewApiRequestContexts,
@@ -26,7 +22,6 @@ import {
 	hasPlaywrightOpentelemetryReporter,
 	MISSING_PLAYWRIGHT_OPENTELEMETRY_REPORTER_ERROR,
 } from "./reporter-config";
-import { fixtureCaptureRequestResponse } from "./request-response-capture";
 import { ScreencastCapture } from "./screencast-capture";
 import { handOffScreenshots, shouldCaptureScreenshots } from "./screenshots";
 import { runWithTestFetchCapture } from "./test-fetch-capture";
@@ -37,6 +32,8 @@ import {
 	type TestTraceContext,
 } from "./trace-context";
 
+export { PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS, waitForSettledWithTimeout };
+
 type TestTraceInfo = {
 	testId: string;
 	outputDir: string;
@@ -46,6 +43,7 @@ type PlaywrightOpentelemetryFixtures = {
 	testTraceInfo: TestTraceInfo;
 	testTraceContext: TestTraceContext;
 	browserPageTracker: BrowserPageTracker;
+	browserContextCapture: BrowserContextCapture;
 	screencastCapture: ScreencastCapture | undefined;
 };
 
@@ -98,8 +96,8 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 		],
 		// Tests can create contexts with `browser.newContext()` instead of using
 		// the `context` fixture. Browser's "context" event (public since
-		// Playwright 1.60) reports them to the screenshot capture, and makes
-		// sure calls on their `request` are recorded.
+		// Playwright 1.60) reports them to screenshot and browser event capture,
+		// and makes sure calls on their `request` are recorded.
 		browser: [
 			async ({ browser, _playwrightOpentelemetryNewContexts }, use) => {
 				const onContext = (context: BrowserContext) => {
@@ -169,6 +167,37 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			},
 			{ auto: true },
 		],
+		browserContextCapture: [
+			async (
+				{
+					playwrightOpentelemetry,
+					testTraceContext,
+					browserPageTracker,
+					_playwrightOpentelemetryNewContexts: newContexts,
+				},
+				use,
+			) => {
+				const config = resolvePlaywrightOpentelemetryConfig(
+					playwrightOpentelemetry,
+				);
+				const capture = new BrowserContextCapture(
+					testTraceContext,
+					browserPageTracker,
+					{ propagateTraceHeaders: config.propagateTraceHeaders },
+				);
+				const addContext = (context: BrowserContext) => {
+					void capture.addContext(context);
+				};
+				newContexts.add(addContext);
+				try {
+					await use(capture);
+				} finally {
+					newContexts.delete(addContext);
+					await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+				}
+			},
+			{ auto: true },
+		],
 		screencastCapture: [
 			async (
 				{
@@ -218,152 +247,22 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			{ auto: true },
 		],
 		context: async (
-			{
-				context,
-				playwrightOpentelemetry,
-				testTraceContext,
-				browserPageTracker,
-				screencastCapture,
-			},
+			{ context, browserContextCapture, screencastCapture },
 			use,
 		) => {
-			const config = resolvePlaywrightOpentelemetryConfig(
-				playwrightOpentelemetry,
-			);
 			screencastCapture?.addContext(context);
 			// Before Playwright 1.60 the browser doesn't report its contexts.
 			captureApiRequests(context.request);
-			const captureRequest = (request: Request) => {
-				browserPageTracker.startDocumentNavigation(request);
-				const networkParent = browserPageTracker.getNetworkParent(request);
-				storeRequestTraceContext({
-					request,
-					traceContext: testTraceContext,
-					parentSpanId: networkParent.spanId,
-					routeAssociation: networkParent.routeAssociation,
-				});
-			};
-
-			context.on("request", captureRequest);
-			// Installing any route can disable the browser's HTTP cache.
-			if (config.propagateTraceHeaders) {
-				await context.route("**", async (route, request) => {
-					const requestContext = testTraceContext.requestContexts.get(request);
-
-					if (requestContext) {
-						await propagateRouteTraceHeaders({
-							route,
-							request,
-							traceId: testTraceContext.traceId,
-							spanId: requestContext.spanId,
-						});
-						return;
-					}
-
-					await route.fallback();
-				});
-			}
+			await browserContextCapture.addContext(context);
 
 			try {
 				await use(context);
 			} finally {
-				context.off("request", captureRequest);
+				await browserContextCapture.flushAndDetachContext(
+					context,
+					PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
+				);
 			}
 		},
-		page: async ({ page, testTraceContext, browserPageTracker }, use) => {
-			browserPageTracker.registerPage(page);
-			page.on("close", () => browserPageTracker.unregisterPage(page));
-			page.on("console", (message) => {
-				browserPageTracker.recordConsoleMessage(page, message);
-			});
-			page.on("pageerror", (error) => {
-				browserPageTracker.recordPageError(page, error);
-			});
-			page.on("framenavigated", (frame) => {
-				if (frame === page.mainFrame()) {
-					browserPageTracker.handleFrameNavigated(page, frame.url());
-				}
-			});
-
-			// Keep the response until the request ends so capture has its final timing.
-			const pendingRequests = new Map<Request, Response>();
-			const inFlightCaptures = new Set<Promise<void>>();
-
-			const capture = (request: Request, response: Response) => {
-				const pending = fixtureCaptureRequestResponse({
-					request,
-					response,
-					traceContext: testTraceContext,
-				})
-					.catch(() => {
-						// Capture can race with page teardown; never fail the test on it.
-					})
-					.finally(() => {
-						inFlightCaptures.delete(pending);
-					});
-				inFlightCaptures.add(pending);
-			};
-
-			const onResponse = (response: Response) => {
-				pendingRequests.set(response.request(), response);
-			};
-
-			const captureCompletedRequest = (request: Request) => {
-				const response = pendingRequests.get(request);
-				pendingRequests.delete(request);
-
-				if (!response) {
-					return;
-				}
-
-				capture(request, response);
-			};
-
-			page.on("response", onResponse);
-			page.on("requestfinished", captureCompletedRequest);
-			// Browsers can reject a script after receiving an HTTP error response.
-			page.on("requestfailed", captureCompletedRequest);
-
-			try {
-				await use(page);
-			} finally {
-				page.off("response", onResponse);
-				page.off("requestfinished", captureCompletedRequest);
-				page.off("requestfailed", captureCompletedRequest);
-				for (const [request, response] of pendingRequests) {
-					pendingRequests.delete(request);
-					capture(request, response);
-				}
-				if (inFlightCaptures.size > 0) {
-					await waitForSettledWithTimeout(
-						inFlightCaptures,
-						PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
-					);
-				}
-			}
-		},
-	});
-}
-
-/**
- * Max time the `page` fixture waits during teardown for in-flight network
- * captures to finish before letting Playwright close the page and allowing
- * `browserPageTracker` and `testTraceContext` to flush spans.
- */
-export const PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS = 500;
-
-export function waitForSettledWithTimeout(
-	pending: Iterable<Promise<void>>,
-	timeoutMs: number,
-): Promise<void> {
-	let timeout: NodeJS.Timeout | undefined;
-	return Promise.race([
-		Promise.all(pending).then(() => {}),
-		new Promise<void>((resolve) => {
-			timeout = setTimeout(resolve, timeoutMs);
-			timeout.unref();
-		}),
-	]).finally(() => {
-		clearTimeout(timeout);
 	});
 }
