@@ -1,21 +1,24 @@
 import {
-	test as base,
+	type BrowserContext,
+	type ConsoleMessage,
+	type Frame,
 	type Page,
 	type Request,
 	type Response,
 	type Route,
+	type WebError,
 } from "@playwright/test";
 import { describe, expect, it, vi } from "vitest";
-import type { BrowserPageTracker } from "../src/fixture/browser-page-tracker";
+import {
+	BrowserContextCapture,
+	PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
+	waitForSettledWithTimeout,
+} from "../src/fixture/browser-context-capture";
+import { BrowserPageTracker } from "../src/fixture/browser-page-tracker";
 import {
 	propagateRouteTraceHeaders,
 	storeRequestTraceContext,
 } from "../src/fixture/network-propagator";
-import {
-	createPlaywrightOtelTest,
-	PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
-	waitForSettledWithTimeout,
-} from "../src/fixture/playwright-opentelemetry-fixture";
 import {
 	detectResourceType,
 	fixtureCaptureRequestResponse,
@@ -23,15 +26,6 @@ import {
 } from "../src/fixture/request-response-capture";
 import type { TestTraceContext } from "../src/fixture/trace-context";
 import { generateSpanId, generateTraceId } from "../src/shared/otel";
-
-type PageFixture = (
-	options: {
-		page: Page;
-		testTraceContext: TestTraceContext;
-		browserPageTracker: BrowserPageTracker;
-	},
-	use: (page: Page) => Promise<void>,
-) => Promise<void>;
 
 describe("fixture request/response capture", () => {
 	it("skips requests without propagated in-memory context", async () => {
@@ -613,12 +607,17 @@ describe("fixture request/response capture", () => {
 	});
 });
 
-describe("page fixture request capture teardown", () => {
-	it("flushes pending responses and awaits in-flight captures on teardown", async () => {
-		const pageFixture = getPageFixture();
+describe("browser context capture", () => {
+	it("flushes pending responses and awaits in-flight captures on context teardown", async () => {
 		const traceContext = createTraceContext();
-		const page = createEventPage();
 		const browserPageTracker = createMockPageTracker();
+		const capture = new BrowserContextCapture(
+			traceContext,
+			browserPageTracker,
+			{ propagateTraceHeaders: false },
+		);
+		const context = createEventContext();
+		await capture.addContext(context.context);
 
 		const deferredRequestHeaders = createDeferred<Record<string, string>>();
 		const request = createRequest(
@@ -650,31 +649,26 @@ describe("page fixture request capture teardown", () => {
 			request,
 		);
 
-		let fixtureFinished = false;
-		const fixtureRun = pageFixture(
-			{
-				page: page.page,
-				testTraceContext: traceContext,
-				browserPageTracker,
-			},
-			async () => {
-				page.emit("response", response);
-				// requestfinished never fires (unconsumed no-store body on final page)
-			},
-		).then(() => {
-			fixtureFinished = true;
-		});
+		context.emit("response", response);
+		// requestfinished never fires (unconsumed no-store body on final page)
+
+		let teardownFinished = false;
+		const teardownRun = capture
+			.flushAndDetachContext(context.context, PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS)
+			.then(() => {
+				teardownFinished = true;
+			});
 
 		await Promise.resolve();
 		await Promise.resolve();
-		expect(fixtureFinished).toBe(false);
+		expect(teardownFinished).toBe(false);
 
 		deferredRequestHeaders.resolve({
 			"sec-purpose": "prefetch",
 		});
-		await fixtureRun;
+		await teardownRun;
 
-		expect(fixtureFinished).toBe(true);
+		expect(teardownFinished).toBe(true);
 		expect(traceContext.spans).toHaveLength(1);
 		expect(traceContext.spans[0]).toEqual(
 			expect.objectContaining({
@@ -693,10 +687,15 @@ describe("page fixture request capture teardown", () => {
 	it("does not deadlock teardown when a redirect request's allHeaders() never resolves", async () => {
 		vi.useFakeTimers();
 		try {
-			const pageFixture = getPageFixture();
 			const traceContext = createTraceContext();
-			const page = createEventPage();
 			const browserPageTracker = createMockPageTracker();
+			const capture = new BrowserContextCapture(
+				traceContext,
+				browserPageTracker,
+				{ propagateTraceHeaders: false },
+			);
+			const context = createEventContext();
+			await capture.addContext(context.context);
 
 			const stalledHeaders = createDeferred<Record<string, string>>();
 			const request = createRequest(
@@ -720,25 +719,23 @@ describe("page fixture request capture teardown", () => {
 				request,
 			);
 
-			let fixtureFinished = false;
-			const fixtureRun = pageFixture(
-				{
-					page: page.page,
-					testTraceContext: traceContext,
-					browserPageTracker,
-				},
-				async () => {
-					page.emit("response", response);
-					page.emit("requestfinished", request);
-				},
-			).then(() => {
-				fixtureFinished = true;
-			});
+			context.emit("response", response);
+			context.emit("requestfinished", request);
+
+			let teardownFinished = false;
+			const teardownRun = capture
+				.flushAndDetachContext(
+					context.context,
+					PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
+				)
+				.then(() => {
+					teardownFinished = true;
+				});
 
 			await vi.advanceTimersByTimeAsync(REQUEST_ALL_HEADERS_TIMEOUT_MS);
-			await fixtureRun;
+			await teardownRun;
 
-			expect(fixtureFinished).toBe(true);
+			expect(teardownFinished).toBe(true);
 			expect(traceContext.spans).toHaveLength(1);
 			expect(traceContext.spans[0].attributes).toEqual(
 				expect.objectContaining({
@@ -751,19 +748,22 @@ describe("page fixture request capture teardown", () => {
 		}
 	});
 
-	it("detaches page network listeners when tearing down", async () => {
-		const pageFixture = getPageFixture();
+	it("detaches context and page listeners when tearing down", async () => {
 		const traceContext = createTraceContext();
-		const page = createEventPage();
 		const browserPageTracker = createMockPageTracker();
+		const capture = new BrowserContextCapture(
+			traceContext,
+			browserPageTracker,
+			{ propagateTraceHeaders: false },
+		);
+		const context = createEventContext();
+		const page = createEventPage();
+		await capture.addContext(context.context);
+		context.emit("page", page.page);
 
-		await pageFixture(
-			{
-				page: page.page,
-				testTraceContext: traceContext,
-				browserPageTracker,
-			},
-			async () => {},
+		await capture.flushAndDetachContext(
+			context.context,
+			PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
 		);
 
 		const lateRequest = createRequest(
@@ -779,11 +779,454 @@ describe("page fixture request capture teardown", () => {
 		});
 		const lateResponse = createResponse(200, {}, lateRequest);
 
-		page.emit("response", lateResponse);
-		page.emit("requestfinished", lateRequest);
+		context.emit("response", lateResponse);
+		context.emit("requestfinished", lateRequest);
+		page.emit("console", createConsoleMessage(page.page, "late console"));
+		page.emit("pageerror", new Error("late error"));
 		await Promise.resolve();
 
 		expect(traceContext.spans).toHaveLength(0);
+		expect(browserPageTracker.recordConsoleMessage).not.toHaveBeenCalled();
+		expect(browserPageTracker.recordPageError).not.toHaveBeenCalled();
+	});
+
+	it("captures requests, console messages, page errors, and navigations across tabs and contexts without duplicating events", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: false,
+		});
+
+		const mainContext = createEventContext();
+		const secondContext = createEventContext();
+		await capture.addContext(mainContext.context);
+		await capture.addContext(secondContext.context);
+
+		const tab1 = createEventPage("about:blank");
+		const tab2 = createEventPage("about:blank");
+		const otherContextPage = createEventPage("about:blank");
+		mainContext.emit("page", tab1.page);
+		mainContext.emit("page", tab2.page);
+		secondContext.emit("page", otherContextPage.page);
+
+		// Navigate each page so each gets its own browser.page span.
+		for (const [ctx, target, url] of [
+			[mainContext, tab1, "https://example.com/tab-1"],
+			[mainContext, tab2, "https://example.com/tab-2"],
+			[secondContext, otherContextPage, "https://example.com/context-2"],
+		] as const) {
+			const navReq = createRequest(
+				url,
+				{},
+				{ method: "GET", isNavigationRequest: true, page: target.page },
+			);
+			const navRes = createResponse(
+				200,
+				{ "content-type": "text/html" },
+				navReq,
+			);
+			ctx.emit("request", navReq);
+			ctx.emit("response", navRes);
+			ctx.emit("requestfinished", navReq);
+		}
+
+		// Failed 404 fetch in tab2 and in secondContext.
+		for (const [ctx, target, url] of [
+			[mainContext, tab2, "https://example.com/api/tab2-404"],
+			[secondContext, otherContextPage, "https://example.com/api/ctx2-404"],
+		] as const) {
+			const apiReq = createRequest(
+				url,
+				{},
+				{ method: "GET", resourceType: "fetch", page: target.page },
+			);
+			const apiRes = createResponse(
+				404,
+				{ "content-type": "application/json" },
+				apiReq,
+			);
+			ctx.emit("request", apiReq);
+			ctx.emit("response", apiRes);
+			ctx.emit("requestfinished", apiReq);
+		}
+
+		// Console message emitted on both page and context (Playwright >= 1.56) -> recorded once.
+		const sharedConsole = createConsoleMessage(tab2.page, "tab2 error");
+		tab2.emit("console", sharedConsole);
+		mainContext.emit("console", sharedConsole);
+
+		// Early popup console emitted on context before page listener -> still recorded.
+		const contextOnlyConsole = createConsoleMessage(
+			otherContextPage.page,
+			"early ctx2 console",
+		);
+		secondContext.emit("console", contextOnlyConsole);
+
+		// Page error emitted on both context (weberror) and page (pageerror) -> recorded once.
+		const sharedError = new Error("tab2 crash");
+		mainContext.emit("weberror", createWebError(tab2.page, sharedError));
+		tab2.emit("pageerror", sharedError);
+
+		// Page-only error (e.g. older Playwright) -> still recorded.
+		const pageOnlyError = new Error("ctx2 crash");
+		otherContextPage.emit("pageerror", pageOnlyError);
+
+		// SPA route navigation in tab2.
+		tab2.emit("framenavigated", {
+			...tab2.page.mainFrame(),
+			url: () => "https://example.com/tab-2/details",
+		});
+		// Ensure frame === page.mainFrame() match works cleanly.
+		const tab2MainFrame = tab2.page.mainFrame() as unknown as {
+			url: () => string;
+		};
+		tab2MainFrame.url = () => "https://example.com/tab-2/details";
+		tab2.emit("framenavigated", tab2.page.mainFrame());
+
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+		tracker.finishAll();
+
+		const tab2PageSpan = traceContext.spans.find(
+			(span) =>
+				span.name === "browser.page" &&
+				span.attributes["url.path"] === "/tab-2",
+		);
+		const ctx2PageSpan = traceContext.spans.find(
+			(span) =>
+				span.name === "browser.page" &&
+				span.attributes["url.path"] === "/context-2",
+		);
+		const tab2RouteSpan = traceContext.spans.find(
+			(span) =>
+				span.name === "browser.route" &&
+				span.attributes["url.path"] === "/tab-2/details",
+		);
+
+		expect(tab2PageSpan).toBeDefined();
+		expect(ctx2PageSpan).toBeDefined();
+		expect(tab2RouteSpan?.parentSpanId).toBe(tab2PageSpan?.spanId);
+
+		// Console and error events deduplicated to 1 each.
+		expect(tab2PageSpan?.events).toHaveLength(2);
+		expect(
+			tab2PageSpan?.events.filter((event) => event.name === "log"),
+		).toHaveLength(1);
+		expect(
+			tab2PageSpan?.events.filter((event) => event.name === "exception"),
+		).toHaveLength(1);
+
+		expect(ctx2PageSpan?.events).toHaveLength(2);
+		expect(
+			ctx2PageSpan?.events.filter((event) => event.name === "log"),
+		).toHaveLength(1);
+		expect(
+			ctx2PageSpan?.events.filter((event) => event.name === "exception"),
+		).toHaveLength(1);
+
+		// 404 requests parented to their respective pages.
+		const tab2ApiSpan = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/api/tab2-404",
+		);
+		const ctx2ApiSpan = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/api/ctx2-404",
+		);
+		expect(tab2ApiSpan).toEqual(
+			expect.objectContaining({
+				parentSpanId: tab2PageSpan?.spanId,
+				status: { code: 2 },
+				attributes: expect.objectContaining({
+					"http.response.status_code": 404,
+					"error.type": "404",
+				}),
+			}),
+		);
+		expect(ctx2ApiSpan).toEqual(
+			expect.objectContaining({
+				parentSpanId: ctx2PageSpan?.spanId,
+				status: { code: 2 },
+				attributes: expect.objectContaining({
+					"http.response.status_code": 404,
+					"error.type": "404",
+				}),
+			}),
+		);
+	});
+
+	it("flushes only the closed tab's pending responses on page close and flushes context responses on context close", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: false,
+		});
+		const context = createEventContext();
+		const tab1 = createEventPage("about:blank");
+		const tab2 = createEventPage("about:blank");
+		await capture.addContext(context.context);
+		context.emit("page", tab1.page);
+		context.emit("page", tab2.page);
+
+		const req1 = createRequest(
+			"https://example.com/api/tab1-pending",
+			{},
+			{ method: "POST", page: tab1.page },
+		);
+		const req2 = createRequest(
+			"https://example.com/api/tab2-pending",
+			{},
+			{ method: "POST", page: tab2.page },
+		);
+		context.emit("request", req1);
+		context.emit("request", req2);
+		context.emit("response", createResponse(200, {}, req1));
+		context.emit("response", createResponse(200, {}, req2));
+
+		// Closing tab2 should flush only req2.
+		tab2.emit("close");
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(
+			traceContext.spans.map((span) => span.attributes["url.path"]),
+		).toEqual(["/api/tab2-pending"]);
+
+		// Closing context should flush req1; stop() awaits in-flight captures.
+		context.emit("close");
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+		expect(
+			traceContext.spans.map((span) => span.attributes["url.path"]),
+		).toEqual(["/api/tab2-pending", "/api/tab1-pending"]);
+	});
+
+	it("swallows route installation errors when a context closes early", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: true,
+		});
+		const context = createEventContext({
+			route: () => Promise.reject(new Error("Target context closed")),
+		});
+
+		await expect(capture.addContext(context.context)).resolves.toBeUndefined();
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+	});
+
+	it("detaches listeners cleanly even if context.route throws synchronously", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: true,
+		});
+		const context = createEventContext({
+			route: () => {
+				throw new Error("sync route error");
+			},
+		});
+
+		await expect(capture.addContext(context.context)).resolves.toBeUndefined();
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+		const lateRequest = createRequest(
+			"https://example.com/late",
+			{},
+			{ method: "POST" },
+		);
+		context.emit("request", lateRequest);
+		context.emit("response", createResponse(200, {}, lateRequest));
+		context.emit("requestfinished", lateRequest);
+		await Promise.resolve();
+
+		expect(traceContext.spans).toHaveLength(0);
+	});
+
+	it("records a shared service worker console message on every matching tab while still deduplicating context+page delivery on one tab", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: false,
+		});
+		const context = createEventContext();
+		const tab1 = createEventPage("https://example.com/app/1");
+		const tab2 = createEventPage("https://example.com/app/2");
+		await capture.addContext(context.context);
+		context.emit("page", tab1.page);
+		context.emit("page", tab2.page);
+
+		// Service worker message forwarded by Playwright as the same ConsoleMessage object to both tabs.
+		const swMessage = {
+			type: () => "error",
+			text: () => "sw error",
+			page: () => null,
+			location: () => ({
+				url: "https://example.com/sw.js",
+				lineNumber: 3,
+				columnNumber: 0,
+			}),
+		} as unknown as ConsoleMessage;
+
+		tab1.emit("console", swMessage);
+		tab2.emit("console", swMessage);
+		context.emit("console", swMessage);
+
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+		const tab1Span = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/app/1",
+		);
+		const tab2Span = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/app/2",
+		);
+		expect(tab1Span?.events).toHaveLength(1);
+		expect(tab2Span?.events).toHaveLength(1);
+	});
+
+	it.each(["before-capture", "after-capture"] as const)(
+		"reconciles a popup's initial document request with its browser.page span when page registration runs %s",
+		async (order) => {
+			const traceContext = createTraceContext();
+			const tracker = new BrowserPageTracker(traceContext);
+			const capture = new BrowserContextCapture(traceContext, tracker, {
+				propagateTraceHeaders: false,
+			});
+			const context = createEventContext();
+			await capture.addContext(context.context);
+
+			const popup = createEventPage("https://example.com/popup");
+			let frameReady = false;
+			const requestStartMs = Date.now() - 500;
+			const docReq = {
+				...createRequest(
+					"https://example.com/popup",
+					{},
+					{
+						method: "GET",
+						resourceType: "document",
+						isNavigationRequest: true,
+						timing: {
+							startTime: requestStartMs,
+							responseStart: 5,
+							responseEnd: 10,
+						},
+					},
+				),
+				frame: () => {
+					if (!frameReady) {
+						throw new Error(
+							"Frame for this navigation request is not available",
+						);
+					}
+					return popup.page.mainFrame();
+				},
+			} as unknown as Request;
+			const docRes = createResponse(
+				200,
+				{ "content-type": "text/html" },
+				docReq,
+			);
+
+			// Request starts before Playwright exposes the popup page.
+			context.emit("request", docReq);
+			const initialSpanId = traceContext.requestContexts.get(docReq)?.spanId;
+			expect(initialSpanId).toBeDefined();
+
+			if (order === "before-capture") {
+				frameReady = true;
+				context.emit("page", popup.page);
+				context.emit("response", docRes);
+				context.emit("requestfinished", docReq);
+			} else {
+				context.emit("response", docRes);
+				context.emit("requestfinished", docReq);
+				await Promise.resolve();
+				await Promise.resolve();
+				frameReady = true;
+				context.emit("page", popup.page);
+			}
+
+			await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+			const popupPageSpan = traceContext.spans.find(
+				(span) =>
+					span.name === "browser.page" &&
+					span.attributes["url.path"] === "/popup",
+			);
+			const docHttpSpan = traceContext.spans.find(
+				(span) =>
+					span.name === "HTTP GET" && span.attributes["url.path"] === "/popup",
+			);
+
+			expect(popupPageSpan).toBeDefined();
+			expect(docHttpSpan).toBeDefined();
+			expect(docHttpSpan?.spanId).toBe(initialSpanId);
+			expect(docHttpSpan?.parentSpanId).toBe(popupPageSpan?.spanId);
+			expect(docHttpSpan?.attributes["browser.request.route_association"]).toBe(
+				"active-page",
+			);
+			expect(popupPageSpan!.startTime.getTime()).toBeLessThanOrEqual(
+				requestStartMs,
+			);
+		},
+	);
+
+	it("keeps root attribution for requests from an already-known about:blank page instead of reparenting them to a later navigation", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const capture = new BrowserContextCapture(traceContext, tracker, {
+			propagateTraceHeaders: false,
+		});
+		const context = createEventContext();
+		const page = createEventPage("about:blank");
+		await capture.addContext(context.context);
+		context.emit("page", page.page);
+
+		// Sub-resource loaded on about:blank (e.g. via page.setContent) where page is already known.
+		const blankImgReq = createRequest(
+			"https://example.com/logo.png",
+			{},
+			{ method: "GET", resourceType: "image", page: page.page },
+		);
+		context.emit("request", blankImgReq);
+		context.emit(
+			"response",
+			createResponse(200, { "content-type": "image/png" }, blankImgReq),
+		);
+		context.emit("requestfinished", blankImgReq);
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Later navigation to /dashboard must not steal the earlier about:blank image request.
+		const navReq = createRequest(
+			"https://example.com/dashboard",
+			{},
+			{
+				method: "GET",
+				resourceType: "document",
+				isNavigationRequest: true,
+				page: page.page,
+			},
+		);
+		context.emit("request", navReq);
+		context.emit(
+			"response",
+			createResponse(200, { "content-type": "text/html" }, navReq),
+		);
+		context.emit("requestfinished", navReq);
+		const mainFrame = page.page.mainFrame() as unknown as {
+			url: () => string;
+		};
+		mainFrame.url = () => "https://example.com/dashboard";
+		page.emit("framenavigated", page.page.mainFrame());
+
+		await capture.stop(PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS);
+
+		const imgSpan = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/logo.png",
+		);
+		expect(imgSpan?.parentSpanId).toBe(traceContext.rootSpanId);
+		expect(imgSpan?.attributes["browser.request.route_association"]).toBe(
+			"root",
+		);
 	});
 
 	it("gives up waiting for stalled teardown work after PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS", async () => {
@@ -810,18 +1253,47 @@ describe("page fixture request capture teardown", () => {
 	});
 });
 
-function getPageFixture(): PageFixture {
-	const extend = vi.spyOn(base, "extend").mockReturnValue(base);
-	try {
-		createPlaywrightOtelTest(base);
-		return extend.mock.calls[0][0].page as unknown as PageFixture;
-	} finally {
-		extend.mockRestore();
-	}
+function createEventContext(options?: {
+	route?: () => Promise<void>;
+	pages?: Page[];
+}) {
+	const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+	const context = {
+		on: (event: string, listener: (...args: unknown[]) => void) => {
+			const existing = listeners.get(event) ?? [];
+			existing.push(listener);
+			listeners.set(event, existing);
+		},
+		off: (event: string, listener: (...args: unknown[]) => void) => {
+			const existing = listeners.get(event);
+			if (!existing) {
+				return;
+			}
+			listeners.set(
+				event,
+				existing.filter((entry) => entry !== listener),
+			);
+		},
+		route: options?.route ?? vi.fn(async () => {}),
+		unroute: vi.fn(async () => {}),
+		pages: () => options?.pages ?? [],
+	} as unknown as BrowserContext;
+
+	return {
+		context,
+		emit: (event: string, ...args: unknown[]) => {
+			for (const listener of listeners.get(event) ?? []) {
+				listener(...args);
+			}
+		},
+	};
 }
 
-function createEventPage() {
+function createEventPage(initialUrl = "about:blank") {
 	const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+	const mainFrame = {
+		url: () => initialUrl,
+	} as unknown as Frame & { page: () => Page };
 	const page = {
 		on: (event: string, listener: (...args: unknown[]) => void) => {
 			const existing = listeners.get(event) ?? [];
@@ -838,23 +1310,51 @@ function createEventPage() {
 				existing.filter((entry) => entry !== listener),
 			);
 		},
-		mainFrame: () => ({}),
+		url: () => initialUrl,
+		isClosed: () => false,
+		mainFrame: () => mainFrame,
 	} as unknown as Page;
+	mainFrame.page = () => page;
 
 	return {
 		page,
 		emit: (event: string, ...args: unknown[]) => {
-			for (const listener of [...(listeners.get(event) ?? [])]) {
+			for (const listener of listeners.get(event) ?? []) {
 				listener(...args);
 			}
 		},
 	};
 }
 
+function createConsoleMessage(page: Page, text: string): ConsoleMessage {
+	return {
+		type: () => "error",
+		text: () => text,
+		page: () => page,
+		location: () => ({
+			url: "https://example.com/app.js",
+			lineNumber: 9,
+			columnNumber: 0,
+		}),
+	} as unknown as ConsoleMessage;
+}
+
+function createWebError(page: Page, error: Error): WebError {
+	return {
+		page: () => page,
+		error: () => error,
+	} as unknown as WebError;
+}
+
 function createMockPageTracker(): BrowserPageTracker {
 	return {
 		registerPage: vi.fn(),
 		unregisterPage: vi.fn(),
+		startDocumentNavigation: vi.fn(),
+		getNetworkParent: vi.fn(() => ({
+			spanId: "root",
+			routeAssociation: "root" as const,
+		})),
 		recordConsoleMessage: vi.fn(),
 		recordPageError: vi.fn(),
 		handleFrameNavigated: vi.fn(),
@@ -889,6 +1389,8 @@ function createRequest(
 	options: {
 		method?: string;
 		resourceType?: string;
+		isNavigationRequest?: boolean;
+		page?: Page;
 		allHeaders?: () => Promise<Record<string, string>>;
 		timing?: {
 			startTime: number;
@@ -908,6 +1410,13 @@ function createRequest(
 		headers: () => headers,
 		allHeaders: options.allHeaders ?? (async () => headers),
 		resourceType: () => options.resourceType ?? "other",
+		isNavigationRequest: () => options.isNavigationRequest === true,
+		frame: () => {
+			if (!options.page) {
+				throw new Error("No frame");
+			}
+			return options.page.mainFrame();
+		},
 		timing: () => ({
 			startTime: timing.startTime,
 			domainLookupStart: -1,
