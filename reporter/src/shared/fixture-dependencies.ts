@@ -44,31 +44,243 @@ export function isInternalFixtureFile(filePath: string): boolean {
 	return INTERNAL_FIXTURE_FILE_PATTERNS.some((pattern) => pattern.test(file));
 }
 
+export interface HookLocation {
+	file: string;
+	line: number;
+	column: number;
+}
+
+export interface ExecutedBeforeAllHook {
+	title: string;
+	location?: HookLocation;
+}
+
+export interface FileBeforeAllHistoryEntry {
+	testId: string;
+	hooks: ExecutedBeforeAllHook[];
+}
+
 export interface FixtureDependenciesHandoff {
+	/** Unique ID for the worker process lifetime (prevents cross-shard collisions in `merge-reports`). */
+	workerId: string;
 	/**
 	 * Fixture names declared in the test function's parameter destructuring
 	 * (`async ({ page, ownerPage }) => ...`), with internal fixtures removed.
-	 * `undefined` when the test function could not be parsed (e.g. bound/native).
+	 * `undefined` when the test function could not be parsed.
 	 */
 	declaredFixtures?: string[];
 	/**
-	 * Worker-scoped fixture names initialized in an earlier test of this worker
-	 * process and reused (not re-setup) by this test.
+	 * Worker-scoped fixture names (or custom step titles) initialized in an
+	 * earlier test of this worker process and still live during this test.
 	 */
 	reusedWorkerFixtures: string[];
 	/**
-	 * `beforeAll` hook titles executed in an earlier test of this worker process
-	 * for an active ancestor suite of this test and reused by this test.
+	 * `beforeAll` hooks that executed during this test (captured in the worker
+	 * where `beforeAll` is distinguishable from `beforeEach` even with custom titles).
 	 */
-	reusedBeforeAllHooks: string[];
+	executedBeforeAllHooks: ExecutedBeforeAllHook[];
+	/**
+	 * Ordered history of earlier tests' `beforeAll` hooks in the current file on
+	 * this worker, allowing `attachFixtureData: true` + `retain-on-failure` to
+	 * reconstruct suite ownership when earlier passing tests were not attached.
+	 */
+	priorFileBeforeAllHistory?: FileBeforeAllHistoryEntry[];
 	/** 0-based count of tests executed so far in this worker process. */
 	workerTestIndex: number;
 	/**
 	 * Whether the worker could inspect Playwright's step tree to detect
-	 * worker-scoped fixtures and `beforeAll` hooks. When `false`, the reporter
-	 * can gracefully fall back to deriving worker reuse from `result.steps`.
+	 * worker-scoped fixtures and `beforeAll` hooks.
 	 */
 	workerStepInspectionAvailable: boolean;
+}
+
+export interface FixtureStepNode {
+	title: string;
+	category: string;
+	group?: string;
+	location?: { file?: string; line?: number; column?: number };
+	steps?: readonly FixtureStepNode[];
+}
+
+export interface FixtureStepAnalysis {
+	/**
+	 * Non-internal fixture names whose `(name, location)` net setup-minus-teardown
+	 * balance is positive, meaning setup ran without a matching teardown (so the
+	 * fixture stayed alive as a worker-scoped fixture).
+	 */
+	survivingFixtures: string[];
+	/**
+	 * Non-internal fixture names that ran setup in this test (excluding
+	 * teardown-only steps directly under `After Hooks` or `Worker Cleanup`).
+	 */
+	setupFixtureNames: Set<string>;
+	/** Whether a top-level `Worker Cleanup` hook step ran. */
+	hasWorkerCleanup: boolean;
+}
+
+/**
+ * Analyzes a test's step tree (works identically on worker `_steps` and
+ * reporter `TestResult.steps`).
+ *
+ * Playwright emits:
+ * - Setup steps (`+1`) directly under `Before Hooks`, or inside nested hook
+ *   steps (`beforeAll`, `beforeEach`, `afterEach`, `afterAll`). Inside a nested
+ *   hook such as `beforeAll`/`afterAll`, Playwright also tears down any
+ *   test-scoped fixtures before the hook returns, producing an even count for
+ *   the same `(name, location)` (net `0`) and an odd count (`+1`) for fixtures
+ *   that survived the hook.
+ * - Teardown steps (`-1`) directly under `After Hooks` (`teardownScope("test")`)
+ *   and anywhere inside `Worker Cleanup`. Notably, Playwright skips emitting a
+ *   setup step for test-scoped option fixtures (`{ option: true }`, e.g.
+ *   `viewport`, `userAgent`, custom options) but still emits a teardown step
+ *   directly under `After Hooks`, giving them a net count of `-1` (never `> 0`).
+ *
+ * Any `(name, location)` with net count `> 0` was set up without being torn
+ * down and is therefore a live worker-scoped fixture.
+ */
+export function analyzeFixtureSteps(
+	steps: readonly FixtureStepNode[],
+): FixtureStepAnalysis {
+	const netCounts = new Map<string, { name: string; count: number }>();
+	const setupFixtureNames = new Set<string>();
+	let hasWorkerCleanup = false;
+
+	const adjust = (name: string, locationKey: string, delta: number) => {
+		if (delta > 0) {
+			setupFixtureNames.add(name);
+		}
+		const key = `${name}\0${locationKey}`;
+		const existing = netCounts.get(key);
+		if (existing) {
+			existing.count += delta;
+		} else {
+			netCounts.set(key, { name, count: delta });
+		}
+	};
+
+	const walkNestedHook = (hookNode: FixtureStepNode) => {
+		const hookOccurrences = new Map<
+			string,
+			{ name: string; locationKey: string; count: number }
+		>();
+		const collect = (node: FixtureStepNode) => {
+			if (node.category === "fixture") {
+				const extracted = extractVisibleFixtureNode(node);
+				if (extracted) {
+					const key = `${extracted.name}\0${extracted.locationKey}`;
+					const existing = hookOccurrences.get(key);
+					if (existing) {
+						existing.count += 1;
+					} else {
+						hookOccurrences.set(key, { ...extracted, count: 1 });
+					}
+				}
+			}
+			for (const child of node.steps ?? []) {
+				collect(child);
+			}
+		};
+		for (const child of hookNode.steps ?? []) {
+			collect(child);
+		}
+		for (const { name, locationKey, count } of hookOccurrences.values()) {
+			if (count % 2 === 1) {
+				adjust(name, locationKey, 1);
+			}
+		}
+	};
+
+	const walkSubtree = (node: FixtureStepNode, delta: 1 | -1) => {
+		if (node.category === "fixture") {
+			const extracted = extractVisibleFixtureNode(node);
+			if (extracted) {
+				adjust(extracted.name, extracted.locationKey, delta);
+			}
+		}
+		for (const child of node.steps ?? []) {
+			walkSubtree(child, delta);
+		}
+	};
+
+	for (const topLevel of steps) {
+		if (topLevel.category === "hook" && topLevel.title === "Worker Cleanup") {
+			hasWorkerCleanup = true;
+			walkSubtree(topLevel, -1);
+			continue;
+		}
+		if (topLevel.category === "hook" && topLevel.title === "After Hooks") {
+			for (const child of topLevel.steps ?? []) {
+				if (child.category === "hook") {
+					// `afterEach` / `afterAll` hooks nested under `After Hooks`
+					// can initialize worker-scoped fixtures for the first time.
+					walkNestedHook(child);
+				} else {
+					// Direct children of `After Hooks` are `teardownScope("test")` teardowns.
+					walkSubtree(child, -1);
+				}
+			}
+			continue;
+		}
+		if (topLevel.category === "hook" && topLevel.title === "Before Hooks") {
+			for (const child of topLevel.steps ?? []) {
+				if (child.category === "hook") {
+					// `beforeAll` / `beforeEach` hooks nested under `Before Hooks`.
+					walkNestedHook(child);
+				} else {
+					walkSubtree(child, 1);
+				}
+			}
+			continue;
+		}
+		walkSubtree(topLevel, 1);
+	}
+
+	const survivingFixtures: string[] = [];
+	for (const { name, count } of netCounts.values()) {
+		if (count > 0 && !survivingFixtures.includes(name)) {
+			survivingFixtures.push(name);
+		}
+	}
+
+	return {
+		survivingFixtures,
+		setupFixtureNames,
+		hasWorkerCleanup,
+	};
+}
+
+function extractVisibleFixtureNode(
+	node: FixtureStepNode,
+): { name: string; locationKey: string } | undefined {
+	// Skip Playwright's internal boxed fixtures (`playwright`, `_browserOptions`,
+	// `_reuseContext`), while keeping user `{ box: true }` fixtures
+	// (`group === "configuration"`) and regular fixtures (`group === undefined`).
+	if (node.group === "internal") {
+		return undefined;
+	}
+	const file = node.location?.file;
+	if (file && isInternalFixtureFile(file)) {
+		return undefined;
+	}
+	const name = extractFixtureNameFromStepTitle(node.title);
+	if (!name || isInternalFixtureName(name)) {
+		return undefined;
+	}
+	const locationKey = file
+		? `${normalizeFilePath(file)}:${node.location?.line ?? 0}:${node.location?.column ?? 0}`
+		: "";
+	return { name, locationKey };
+}
+
+export function normalizeFilePath(filePath: string): string {
+	return filePath.replace(/\\/g, "/");
+}
+
+export function hookIdentityKey(hook: ExecutedBeforeAllHook): string {
+	if (!hook.location) {
+		return hook.title;
+	}
+	return `${hook.title}\0${normalizeFilePath(hook.location.file)}:${hook.location.line}:${hook.location.column}`;
 }
 
 export function parseFixtureDependenciesHandoff(
@@ -77,6 +289,9 @@ export function parseFixtureDependenciesHandoff(
 	const parsed = JSON.parse(body) as Partial<FixtureDependenciesHandoff> | null;
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 		throw new Error("expected a JSON object");
+	}
+	if (typeof parsed.workerId !== "string" || parsed.workerId.length === 0) {
+		throw new Error("expected workerId to be a non-empty string");
 	}
 	if (
 		parsed.declaredFixtures !== undefined &&
@@ -87,8 +302,18 @@ export function parseFixtureDependenciesHandoff(
 	if (!isStringArray(parsed.reusedWorkerFixtures)) {
 		throw new Error("expected reusedWorkerFixtures to be a string[]");
 	}
-	if (!isStringArray(parsed.reusedBeforeAllHooks)) {
-		throw new Error("expected reusedBeforeAllHooks to be a string[]");
+	if (!isExecutedBeforeAllHookArray(parsed.executedBeforeAllHooks)) {
+		throw new Error(
+			"expected executedBeforeAllHooks to be an array of { title, location? }",
+		);
+	}
+	if (
+		parsed.priorFileBeforeAllHistory !== undefined &&
+		!isFileBeforeAllHistoryArray(parsed.priorFileBeforeAllHistory)
+	) {
+		throw new Error(
+			"expected priorFileBeforeAllHistory to be an array of { testId, hooks }",
+		);
 	}
 	if (
 		typeof parsed.workerTestIndex !== "number" ||
@@ -101,11 +326,13 @@ export function parseFixtureDependenciesHandoff(
 		throw new Error("expected workerStepInspectionAvailable to be a boolean");
 	}
 	return {
+		workerId: parsed.workerId,
 		declaredFixtures: parsed.declaredFixtures
 			? dedupeStrings(parsed.declaredFixtures)
 			: undefined,
 		reusedWorkerFixtures: dedupeStrings(parsed.reusedWorkerFixtures),
-		reusedBeforeAllHooks: dedupeStrings(parsed.reusedBeforeAllHooks),
+		executedBeforeAllHooks: parsed.executedBeforeAllHooks,
+		priorFileBeforeAllHistory: parsed.priorFileBeforeAllHistory,
 		workerTestIndex: parsed.workerTestIndex,
 		workerStepInspectionAvailable: parsed.workerStepInspectionAvailable,
 	};
@@ -117,10 +344,13 @@ export function parseFixtureDependenciesHandoff(
  * `async ({ page, ownerPage: op, myOption = "x" }) => ...` ->
  * `["page", "ownerPage", "myOption"]`.
  *
- * Returns `[]` for functions with zero parameters (`async () => {}`) or an
- * empty destructuring pattern (`async ({}) => {}`).
- * Returns `undefined` when the function cannot be parsed safely (non-function,
- * native/bound function, or non-destructured first parameter).
+ * Matches Playwright's own `fixtureParameterNames` behavior:
+ * - Calls `fn.toString()` so custom `toString` overrides are honored.
+ * - Returns `[]` for zero-parameter functions (`async () => {}`), empty
+ *   destructuring (`async ({}) => {}`), and bound/native functions whose
+ *   signature has empty parens (`function () { [native code] }`).
+ * - Returns `undefined` when the value is not a function or has a
+ *   non-destructured first parameter.
  */
 export function extractFixtureParameterNames(
 	fn: unknown,
@@ -131,12 +361,11 @@ export function extractFixtureParameterNames(
 
 	let source: string;
 	try {
-		source = Function.prototype.toString.call(fn);
+		source = fn.toString();
 	} catch {
 		return undefined;
 	}
-
-	if (/\{\s*\[native code\]\s*\}$/.test(source.trim())) {
+	if (typeof source !== "string") {
 		return undefined;
 	}
 
@@ -235,44 +464,55 @@ export function dedupeStrings(values: readonly string[]): string[] {
 	return result;
 }
 
-export function commonPrefixLength(
-	a: readonly string[],
-	b: readonly string[],
-): number {
-	const limit = Math.min(a.length, b.length);
-	let i = 0;
-	while (i < limit && a[i] === b[i]) {
-		i++;
-	}
-	return i;
-}
-
-export function isSuitePathPrefix(
-	prefix: readonly string[],
-	full: readonly string[],
-): boolean {
-	if (prefix.length > full.length) {
-		return false;
-	}
-	for (let i = 0; i < prefix.length; i++) {
-		if (prefix[i] !== full[i]) {
-			return false;
-		}
-	}
-	return true;
-}
-
 function isStringArray(value: unknown): value is string[] {
 	return (
 		Array.isArray(value) && value.every((item) => typeof item === "string")
 	);
 }
 
-/**
- * Finds the `(` that begins a function's parameter list, skipping comments and
- * leading `async` / `function` / function name tokens. Returns `-1` if `{` or
- * `=>` appears before `(` (such as an unparenthesized arrow parameter `x =>`).
- */
+function isHookLocation(value: unknown): value is HookLocation {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		typeof (value as { file?: unknown }).file === "string" &&
+		typeof (value as { line?: unknown }).line === "number" &&
+		typeof (value as { column?: unknown }).column === "number"
+	);
+}
+
+function isExecutedBeforeAllHook(
+	value: unknown,
+): value is ExecutedBeforeAllHook {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		typeof (value as { title?: unknown }).title === "string" &&
+		((value as { location?: unknown }).location === undefined ||
+			isHookLocation((value as { location?: unknown }).location))
+	);
+}
+
+function isExecutedBeforeAllHookArray(
+	value: unknown,
+): value is ExecutedBeforeAllHook[] {
+	return Array.isArray(value) && value.every(isExecutedBeforeAllHook);
+}
+
+function isFileBeforeAllHistoryArray(
+	value: unknown,
+): value is FileBeforeAllHistoryEntry[] {
+	return (
+		Array.isArray(value) &&
+		value.every(
+			(entry) =>
+				typeof entry === "object" &&
+				entry !== null &&
+				typeof (entry as { testId?: unknown }).testId === "string" &&
+				isExecutedBeforeAllHookArray((entry as { hooks?: unknown }).hooks),
+		)
+	);
+}
+
 function findParameterListStart(source: string): number {
 	let i = 0;
 	while (i < source.length) {
@@ -293,10 +533,6 @@ function findParameterListStart(source: string): number {
 	return -1;
 }
 
-/**
- * Finds the matching closing delimiter for `openChar` at `startIndex`, skipping
- * comments, strings, template literals, and nested delimiters.
- */
 function findMatchingDelimiter(
 	source: string,
 	startIndex: number,
@@ -325,7 +561,6 @@ function findMatchingDelimiter(
 	return -1;
 }
 
-/** Removes JS comments outside of string and template literals. */
 function stripComments(source: string): string {
 	let result = "";
 	let i = 0;
@@ -391,7 +626,6 @@ function splitTopLevelByComma(source: string): string[] {
 	return parts;
 }
 
-/** Strips a top-level `= defaultExpr` from `{ a, b } = {}`. */
 function stripOuterDefaultValue(param: string): string {
 	if (!param.startsWith("{")) {
 		return param;
@@ -407,14 +641,6 @@ function stripOuterDefaultValue(param: string): string {
 	return param;
 }
 
-/**
- * Extracts the property key from a single destructuring entry:
- * - `page` -> `"page"`
- * - `page: myPage` -> `"page"`
- * - `myOption = "a:b"` -> `"myOption"`
- * - `"my-fixture": f` -> `"my-fixture"`
- * - `[computed]: f` -> `undefined` (cannot resolve statically)
- */
 function extractPropertyKey(entry: string): string | undefined {
 	if (entry.startsWith("[")) {
 		return undefined;
@@ -436,13 +662,76 @@ function extractPropertyKey(entry: string): string | undefined {
 	return key || undefined;
 }
 
+/** Decodes a single- or double-quoted JS string literal, including common escape sequences. */
 function unquoteJsString(quoted: string): string {
-	const quote = quoted[0];
 	const inner = quoted.slice(1, -1);
-	return inner.replace(
-		new RegExp(`\\\\(\\\\|${quote})`, "g"),
-		(_match, escaped: string) => escaped,
-	);
+	let result = "";
+	for (let i = 0; i < inner.length; i++) {
+		if (inner[i] !== "\\" || i + 1 >= inner.length) {
+			result += inner[i];
+			continue;
+		}
+		const next = inner[++i];
+		switch (next) {
+			case "n":
+				result += "\n";
+				break;
+			case "r":
+				result += "\r";
+				break;
+			case "t":
+				result += "\t";
+				break;
+			case "b":
+				result += "\b";
+				break;
+			case "f":
+				result += "\f";
+				break;
+			case "v":
+				result += "\v";
+				break;
+			case "0":
+				result += "\0";
+				break;
+			case "x": {
+				const hex = inner.slice(i + 1, i + 3);
+				if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+					result += String.fromCharCode(Number.parseInt(hex, 16));
+					i += 2;
+				} else {
+					result += next;
+				}
+				break;
+			}
+			case "u": {
+				if (inner[i + 1] === "{") {
+					const close = inner.indexOf("}", i + 2);
+					const hex = close === -1 ? "" : inner.slice(i + 2, close);
+					if (/^[0-9a-fA-F]+$/.test(hex)) {
+						const codePoint = Number.parseInt(hex, 16);
+						if (codePoint <= 0x10ffff) {
+							result += String.fromCodePoint(codePoint);
+							i = close;
+							break;
+						}
+					}
+				} else {
+					const hex = inner.slice(i + 1, i + 5);
+					if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+						result += String.fromCharCode(Number.parseInt(hex, 16));
+						i += 4;
+						break;
+					}
+				}
+				result += next;
+				break;
+			}
+			default:
+				result += next;
+		}
+	}
+	return result;
 }
 
 function skipWhitespaceAndComments(source: string, index: number): number {

@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { FileBeforeAllHistoryEntry } from "../shared/fixture-dependencies";
+import { generateSpanId } from "../shared/otel";
 import type { TestTraceContext } from "./trace-context";
 
 export interface ExecutionScope {
@@ -7,36 +9,26 @@ export interface ExecutionScope {
 	captureFetch?: boolean;
 }
 
-export interface RecordedBeforeAllHook {
-	title: string;
-	suitePath: string[];
-}
-
-export interface FixtureStepObservation {
-	name: string;
-	locationKey: string;
-	count: number;
-}
-
 export interface PendingWorkerTestObservation {
-	beforeFixtures: FixtureStepObservation[];
 	allSteps: readonly unknown[];
-	failed: boolean;
 }
 
 export interface WorkerPreconditionState {
+	/** Unique ID for this worker process lifetime. */
+	workerId: string;
 	/** Number of tests that have started in this worker process. */
 	testCount: number;
 	/** Worker-scoped fixture names initialized by earlier tests in this worker. */
 	initializedWorkerFixtures: string[];
-	/** `beforeAll` hooks executed by earlier tests whose suites are still active. */
-	activeBeforeAllHooks: RecordedBeforeAllHook[];
-	/** Suite path (`[file, ...describes]`) of the most recent test in this worker. */
-	previousSuitePath: string[] | undefined;
+	/** Current spec file running in this worker (resets file-level `beforeAll` history on file switch). */
+	currentFile: string | undefined;
+	/** Ordered history of tests and their executed `beforeAll` hooks in `currentFile`. */
+	fileBeforeAllHistory: FileBeforeAllHistoryEntry[];
+	/** Guards against double-counting the same `(testId, retry)` attempt. */
+	lastTrackedAttemptKey: string | undefined;
 	/**
-	 * Previous test's `Before Hooks` fixtures and step list, finalized at the
-	 * start of the next test once the previous test's `After Hooks` and any
-	 * `Worker Cleanup` have completely finished.
+	 * Previous test's step list, finalized at the start of the next test once
+	 * the previous test's `After Hooks` and any `Worker Cleanup` have completed.
 	 */
 	pendingPreviousTest: PendingWorkerTestObservation | undefined;
 }
@@ -61,6 +53,18 @@ type GlobalWithWorkerState = typeof globalThis & {
 	[WORKER_STATE_SYMBOL]?: WorkerTraceState;
 };
 
+function createInitialWorkerPreconditionState(): WorkerPreconditionState {
+	return {
+		workerId: generateSpanId(),
+		testCount: 0,
+		initializedWorkerFixtures: [],
+		currentFile: undefined,
+		fileBeforeAllHistory: [],
+		lastTrackedAttemptKey: undefined,
+		pendingPreviousTest: undefined,
+	};
+}
+
 export function getWorkerTraceState(): WorkerTraceState {
 	const globalObject = globalThis as GlobalWithWorkerState;
 	let state = globalObject[WORKER_STATE_SYMBOL];
@@ -72,13 +76,7 @@ export function getWorkerTraceState(): WorkerTraceState {
 			patchedFetch: undefined,
 			scopeStorage: new AsyncLocalStorage<ExecutionScope>(),
 			openSpanFinalizers: new WeakMap(),
-			workerPreconditions: {
-				testCount: 0,
-				initializedWorkerFixtures: [],
-				activeBeforeAllHooks: [],
-				previousSuitePath: undefined,
-				pendingPreviousTest: undefined,
-			},
+			workerPreconditions: createInitialWorkerPreconditionState(),
 		};
 		globalObject[WORKER_STATE_SYMBOL] = state;
 	}
@@ -86,12 +84,6 @@ export function getWorkerTraceState(): WorkerTraceState {
 }
 
 export function resetWorkerPreconditionState(): void {
-	const state = getWorkerTraceState();
-	state.workerPreconditions = {
-		testCount: 0,
-		initializedWorkerFixtures: [],
-		activeBeforeAllHooks: [],
-		previousSuitePath: undefined,
-		pendingPreviousTest: undefined,
-	};
+	getWorkerTraceState().workerPreconditions =
+		createInitialWorkerPreconditionState();
 }

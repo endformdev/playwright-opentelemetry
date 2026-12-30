@@ -4,8 +4,10 @@ import { test as base } from "../dist/fixture.mjs";
 // ./fixture-dependencies-reporter.ts reads the exported OTLP trace ZIP for each
 // test in this file and verifies `playwright.test.fixtures`,
 // `playwright.worker.reused_fixtures`, `playwright.worker.reused_before_all`,
-// `playwright.worker.test_index`, internal-fixture filtering, and that reused
-// worker fixtures are not double-counted as setup steps on tests #2..N.
+// `playwright.worker.test_index`, internal-fixture filtering, suite-scoped
+// `beforeAll` ownership (including file-level, nested, anonymous, and
+// same-titled describes), and that reused worker fixtures are not
+// double-counted as setup steps on tests #2..N.
 
 const test = base.extend<
 	{
@@ -21,6 +23,7 @@ const test = base.extend<
 		ownerAuth: { token: string; orgId: string };
 		billingAccount: { plan: string };
 		boxedWorkerSeed: string;
+		lateWorker: { ready: boolean };
 	}
 >({
 	// Worker-scoped option at file top-level isolates this spec into its own
@@ -55,6 +58,14 @@ const test = base.extend<
 			await use("worker-boxed-seed");
 		},
 		{ scope: "worker", box: true },
+	],
+
+	lateWorker: [
+		// oxlint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture dependencies
+		async ({}, use) => {
+			await use({ ready: true });
+		},
+		{ scope: "worker" },
 	],
 
 	// oxlint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture dependencies
@@ -124,14 +135,16 @@ test.describe("seeded suite", () => {
 		workspaceReady = seededOrg.id === "org-42";
 	});
 
-	test("worker reuse test 1 initializes worker fixtures and runs beforeAll", async ({
-		ownerPage,
-	}) => {
-		expect(workspaceReady).toBe(true);
-		expect(ownerPage.orgId).toBe("org-42");
+	test.describe("nested seeded suite", () => {
+		test("worker reuse test 1 initializes worker fixtures and runs outer beforeAll", async ({
+			ownerPage,
+		}) => {
+			expect(workspaceReady).toBe(true);
+			expect(ownerPage.orgId).toBe("org-42");
+		});
 	});
 
-	test("worker reuse test 2 reuses worker fixtures and beforeAll", async ({
+	test("worker reuse test 2 reuses worker fixtures and outer beforeAll after nested describe exits", async ({
 		ownerPage,
 		seededOrg,
 	}) => {
@@ -149,15 +162,29 @@ test.describe("seeded suite", () => {
 	});
 });
 
-test.describe("sibling suite after seeded suite", () => {
-	test("worker reuse test 4 keeps worker fixtures but drops exited beforeAll", async ({
+test.describe(() => {
+	test.beforeAll("anonymous suite seed", async () => {});
+
+	test.afterEach(async ({ lateWorker }) => {
+		expect(lateWorker.ready).toBe(true);
+	});
+
+	test("anonymous describe test initializes afterEach worker fixture", async ({
 		ownerPage,
 	}) => {
 		expect(ownerPage.orgId).toBe("org-42");
 	});
 });
 
-test.describe("attachFixtureData merge-reports handoff", () => {
+test.describe("sibling suite after anonymous and seeded suites", () => {
+	test("worker reuse test 4 keeps all worker fixtures including lateWorker and drops exited beforeAlls", async ({
+		ownerPage,
+	}) => {
+		expect(ownerPage.orgId).toBe("org-42");
+	});
+});
+
+test.describe("attachFixtureData handoff", () => {
 	test.use({
 		playwrightOpentelemetry: {
 			storeTraceZip: true,

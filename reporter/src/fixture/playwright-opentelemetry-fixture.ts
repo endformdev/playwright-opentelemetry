@@ -19,9 +19,11 @@ import {
 } from "./api-request-capture";
 import {
 	beginFixtureDependencyTracking,
+	type FixtureDependencySession,
 	finishFixtureDependencyTracking,
 	handOffFixtureDependencies,
 } from "./fixture-dependencies";
+import type { FixtureDependenciesHandoff } from "../shared/fixture-dependencies";
 import {
 	hasPlaywrightOpentelemetryReporter,
 	MISSING_PLAYWRIGHT_OPENTELEMETRY_REPORTER_ERROR,
@@ -162,7 +164,12 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				const config = resolvePlaywrightOpentelemetryConfig(
 					playwrightOpentelemetry,
 				);
-				const fixtureDependencies = beginFixtureDependencyTracking(testInfo);
+				let fixtureDependencies: FixtureDependencySession | undefined;
+				try {
+					fixtureDependencies = beginFixtureDependencyTracking(testInfo);
+				} catch {
+					// Never fail a test due to fixture dependency tracking.
+				}
 				const traceContext = await createTestTraceContext(testInfo, config);
 				const apiRequests = startApiRequestRecording({
 					rootDir: testInfo.config.rootDir,
@@ -177,27 +184,36 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					testInfo,
 				});
 				let requests: CapturedApiRequest[];
+				let fixtureDependenciesHandoff: FixtureDependenciesHandoff | undefined;
 				try {
 					await runWithTestFetchCapture(traceContext, () => use(traceContext), {
 						propagateTraceHeaders: config.propagateTraceHeaders,
 					});
 				} finally {
 					requests = apiRequests.stop();
+					if (fixtureDependencies) {
+						try {
+							fixtureDependenciesHandoff = finishFixtureDependencyTracking(
+								fixtureDependencies,
+								testInfo,
+							);
+						} catch {
+							// Never fail a test due to fixture dependency tracking.
+						}
+					}
 				}
-				const fixtureDependenciesHandoff = finishFixtureDependencyTracking(
-					fixtureDependencies,
-					testInfo,
-				);
+				if (fixtureDependenciesHandoff) {
+					await handOffFixtureDependencies(fixtureDependenciesHandoff, config, {
+						trace,
+						testInfo,
+					});
+				}
 				await registration;
 				await flushFixtureSpans(traceContext, config, {
 					trace,
 					testInfo,
 				});
 				await handOffApiRequests(requests, config, { trace, testInfo });
-				await handOffFixtureDependencies(fixtureDependenciesHandoff, config, {
-					trace,
-					testInfo,
-				});
 			},
 			{ auto: true },
 		],

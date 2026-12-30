@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { Suite, TestCase } from "@playwright/test/reporter";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	beginFixtureDependencyTracking,
@@ -17,6 +18,7 @@ import {
 } from "../src/reporter/reporter-attributes";
 import { resolvePlaywrightOpentelemetryConfig } from "../src/shared/config";
 import {
+	analyzeFixtureSteps,
 	extractFixtureNameFromStepTitle,
 	extractFixtureParameterNames,
 	FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
@@ -47,6 +49,69 @@ vi.mock("../src/reporter/sender", async (importOriginal) => ({
 }));
 
 import { sendSpans } from "../src/reporter/sender";
+
+/** Helper to construct realistic `Suite` hierarchies with distinct object identities & locations. */
+function makeSuite(
+	type: "file" | "describe",
+	title: string,
+	options: {
+		parent?: Suite;
+		location?: { file: string; line: number; column?: number };
+		outputDir?: string;
+		otelConfig?: Record<string, unknown>;
+	} = {},
+): Suite {
+	const project = options.outputDir
+		? {
+				outputDir: options.outputDir,
+				use: {
+					playwrightOpentelemetry: options.otelConfig ?? {
+						otlpEndpoint: { url: "http://localhost:4317/v1/traces" },
+						debug: false,
+					},
+				},
+			}
+		: undefined;
+	return {
+		type,
+		title,
+		parent: options.parent,
+		location: options.location
+			? {
+					file: options.location.file,
+					line: options.location.line,
+					column: options.location.column ?? 1,
+				}
+			: undefined,
+		project: () => project ?? options.parent?.project(),
+		titlePath: () => [
+			...(options.parent ? options.parent.titlePath() : ["", "chromium"]),
+			...(title ? [title] : []),
+		],
+		suites: [],
+		tests: [],
+		allTests: () => [],
+		entries: () => [],
+	} as unknown as Suite;
+}
+
+function makeTestInSuite(
+	id: string,
+	title: string,
+	parentSuite: Suite,
+	line: number,
+	expectedStatus: TestCase["expectedStatus"] = "passed",
+): TestCase {
+	const file = parentSuite.location?.file ?? "/tests/a.spec.ts";
+	return {
+		id,
+		title,
+		parent: parentSuite,
+		expectedStatus,
+		location: { file, line, column: 1 },
+		titlePath: () => [...parentSuite.titlePath(), title],
+	} as unknown as TestCase;
+}
 
 describe("extractFixtureParameterNames", () => {
 	it("extracts fixture names from async and sync arrow and function declarations", () => {
@@ -79,14 +144,29 @@ describe("extractFixtureParameterNames", () => {
 		).toEqual(["seededOrg", "myOption"]);
 	});
 
-	it("returns [] for zero-parameter and empty destructuring test functions", () => {
+	it("returns [] for zero-parameter, empty destructuring, and bound/native functions (matching Playwright)", () => {
 		expect(extractFixtureParameterNames(async () => {})).toEqual([]);
 		// oxlint-disable-next-line no-empty-pattern -- Testing Playwright's empty fixture destructuring pattern
 		expect(extractFixtureParameterNames(async ({}) => {})).toEqual([]);
 		expect(extractFixtureParameterNames(function () {})).toEqual([]);
+		const bound = (async ({ page }: Record<string, unknown>) => {
+			void page;
+		}).bind(null);
+		expect(extractFixtureParameterNames(bound)).toEqual([]);
+		expect(extractFixtureParameterNames(Math.max)).toEqual([]);
 	});
 
-	it("handles aliases, nested destructuring, defaults, strings, templates, and comments", () => {
+	it("honors custom fn.toString overrides just like Playwright", () => {
+		const wrapped = Object.assign(() => {}, {
+			toString: () => "async ({ ownerPage, seededOrg }) => {}",
+		});
+		expect(extractFixtureParameterNames(wrapped)).toEqual([
+			"ownerPage",
+			"seededOrg",
+		]);
+	});
+
+	it("handles aliases, nested destructuring, defaults, strings, escapes, templates, and comments", () => {
 		const fn = new Function(
 			"return /* lead */ async /* mid */ ({ " +
 				"/* c1 */ ownerPage: myPage, " +
@@ -96,7 +176,7 @@ describe("extractFixtureParameterNames", () => {
 				"nested: { id, role = 'admin' } = { id: 1 }, " +
 				"tpl = `hello ${String(')')}`, " +
 				'"quoted-fixture": qf, ' +
-				"'single-quoted': sq, " +
+				"'single-quoted\\t\\u0041': sq, " +
 				"trailing, " +
 				"} = {}, testInfo) => {}",
 		)();
@@ -108,17 +188,12 @@ describe("extractFixtureParameterNames", () => {
 			"nested",
 			"tpl",
 			"quoted-fixture",
-			"single-quoted",
+			"single-quoted\tA",
 			"trailing",
 		]);
 	});
 
-	it("returns undefined for native, bound, non-destructured, or non-function inputs", () => {
-		const bound = (async ({ page }: Record<string, unknown>) => {
-			void page;
-		}).bind(null);
-		expect(extractFixtureParameterNames(bound)).toBeUndefined();
-		expect(extractFixtureParameterNames(Math.max)).toBeUndefined();
+	it("returns undefined for non-destructured parameters or non-function inputs", () => {
 		expect(
 			extractFixtureParameterNames(async (fixtures: unknown) => {
 				void fixtures;
@@ -131,15 +206,165 @@ describe("extractFixtureParameterNames", () => {
 });
 
 describe("extractFixtureNameFromStepTitle", () => {
-	it("extracts fixture names from modern and legacy Playwright titles", () => {
+	it("extracts fixture names from modern and legacy Playwright titles including escapes", () => {
 		expect(extractFixtureNameFromStepTitle('Fixture "seededOrg"')).toBe(
 			"seededOrg",
 		);
 		expect(extractFixtureNameFromStepTitle(`Fixture 'foo "bar"'`)).toBe(
 			'foo "bar"',
 		);
+		expect(extractFixtureNameFromStepTitle('Fixture "tab\\there"')).toBe(
+			"tab\there",
+		);
 		expect(extractFixtureNameFromStepTitle("fixture: account")).toBe("account");
 		expect(extractFixtureNameFromStepTitle("Before Hooks")).toBeUndefined();
+	});
+});
+
+describe("analyzeFixtureSteps", () => {
+	it("detects surviving worker fixtures across Before Hooks, custom beforeAll, and After Hooks (afterEach)", () => {
+		const analysis = analyzeFixtureSteps([
+			{
+				title: "Before Hooks",
+				category: "hook",
+				steps: [
+					{
+						title: "seed via api",
+						category: "hook",
+						steps: [
+							// Worker fixture set up in custom beforeAll (count 1 -> odd -> surviving)
+							{
+								title: 'Fixture "seededOrg"',
+								category: "fixture",
+								location: { file: "/app/fixtures.ts", line: 10, column: 1 },
+							},
+							// Test-scoped fixture set up + torn down in custom beforeAll (count 2 -> even -> NOT surviving)
+							{
+								title: 'Fixture "request"',
+								category: "fixture",
+							},
+							{
+								title: 'Fixture "request"',
+								category: "fixture",
+							},
+						],
+					},
+					// Test-scoped fixture overridden twice (2 at locA + 2 at locB -> even -> NOT surviving)
+					{
+						title: 'Fixture "page"',
+						category: "fixture",
+					},
+					// Teardown-only option fixtures directly under After Hooks (Playwright
+					// omits setup steps for non-function option fixtures but still emits
+					// teardown steps — must NOT be classified as worker-scoped!).
+					{
+						title: 'Fixture "viewport"',
+						category: "fixture",
+					},
+					{
+						title: 'Fixture "featureFlag"',
+						category: "fixture",
+						location: { file: "/app/fixtures.ts", line: 80, column: 1 },
+					},
+					{
+						title: 'Fixture "page"',
+						category: "fixture",
+						location: { file: "/app/fixtures.ts", line: 50, column: 1 },
+					},
+					// Worker-scoped fixture overridden once (1 at locA + 1 at locB -> both odd -> surviving once)
+					{
+						title: 'Fixture "ownerAuth"',
+						category: "fixture",
+						location: { file: "/app/base.ts", line: 5, column: 1 },
+					},
+					{
+						title: 'Fixture "ownerAuth"',
+						category: "fixture",
+						location: { file: "/app/fixtures.ts", line: 20, column: 1 },
+					},
+					// User boxed worker fixture (kept) vs Playwright internal boxed fixture (ignored)
+					{
+						title: 'Fixture "boxedWorkerSeed"',
+						category: "fixture",
+						group: "configuration",
+						location: { file: "/app/fixtures.ts", line: 30, column: 1 },
+					},
+					{
+						title: 'Fixture "_browserOptions"',
+						category: "fixture",
+						group: "internal",
+					},
+				],
+			},
+			{
+				title: "After Hooks",
+				category: "hook",
+				steps: [
+					// Worker fixture first set up in afterEach (count 1 -> odd -> surviving!)
+					{
+						title: "afterEach hook",
+						category: "hook",
+						steps: [
+							{
+								title: 'Fixture "lateWorker"',
+								category: "fixture",
+								location: { file: "/app/fixtures.ts", line: 70, column: 1 },
+							},
+						],
+					},
+					// Teardown-only option fixtures directly under After Hooks (Playwright
+					// omits setup steps for non-function option fixtures but still emits
+					// teardown steps — must NOT be classified as worker-scoped!).
+					{
+						title: 'Fixture "viewport"',
+						category: "fixture",
+					},
+					{
+						title: 'Fixture "featureFlag"',
+						category: "fixture",
+						location: { file: "/app/fixtures.ts", line: 80, column: 1 },
+					},
+					{
+						title: 'Fixture "page"',
+						category: "fixture",
+						location: { file: "/app/fixtures.ts", line: 50, column: 1 },
+					},
+					{
+						title: 'Fixture "page"',
+						category: "fixture",
+					},
+				],
+			},
+		]);
+
+		expect(analysis.survivingFixtures).toEqual([
+			"seededOrg",
+			"ownerAuth",
+			"boxedWorkerSeed",
+			"lateWorker",
+		]);
+		expect(analysis.hasWorkerCleanup).toBe(false);
+	});
+
+	it("excludes Worker Cleanup teardowns from nonCleanupFixtureNames and flags hasWorkerCleanup", () => {
+		const analysis = analyzeFixtureSteps([
+			{ title: "Before Hooks", category: "hook", steps: [] },
+			{ title: "After Hooks", category: "hook", steps: [] },
+			{
+				title: "Worker Cleanup",
+				category: "hook",
+				steps: [
+					{
+						title: 'Fixture "seededOrg"',
+						category: "fixture",
+						location: { file: "/app/fixtures.ts", line: 10, column: 1 },
+					},
+				],
+			},
+		]);
+
+		expect(analysis.hasWorkerCleanup).toBe(true);
+		expect(analysis.setupFixtureNames.has("seededOrg")).toBe(false);
 	});
 });
 
@@ -173,17 +398,30 @@ describe("parseFixtureDependenciesHandoff", () => {
 	it("parses valid payloads and deduplicates arrays", () => {
 		const parsed = parseFixtureDependenciesHandoff(
 			JSON.stringify({
+				workerId: "w-1",
 				declaredFixtures: ["ownerPage", "ownerPage", "myOption"],
 				reusedWorkerFixtures: ["seededOrg", "seededOrg"],
-				reusedBeforeAllHooks: ["seed workspace"],
+				executedBeforeAllHooks: [
+					{
+						title: "seed workspace",
+						location: { file: "/app/a.spec.ts", line: 5, column: 1 },
+					},
+				],
 				workerTestIndex: 2,
 				workerStepInspectionAvailable: true,
 			}),
 		);
 		expect(parsed).toEqual({
+			workerId: "w-1",
 			declaredFixtures: ["ownerPage", "myOption"],
 			reusedWorkerFixtures: ["seededOrg"],
-			reusedBeforeAllHooks: ["seed workspace"],
+			executedBeforeAllHooks: [
+				{
+					title: "seed workspace",
+					location: { file: "/app/a.spec.ts", line: 5, column: 1 },
+				},
+			],
+			priorFileBeforeAllHistory: undefined,
 			workerTestIndex: 2,
 			workerStepInspectionAvailable: true,
 		});
@@ -195,8 +433,20 @@ describe("parseFixtureDependenciesHandoff", () => {
 		expect(() =>
 			parseFixtureDependenciesHandoff(
 				JSON.stringify({
+					workerId: "",
+					reusedWorkerFixtures: [],
+					executedBeforeAllHooks: [],
+					workerTestIndex: 0,
+					workerStepInspectionAvailable: true,
+				}),
+			),
+		).toThrow(/workerId/);
+		expect(() =>
+			parseFixtureDependenciesHandoff(
+				JSON.stringify({
+					workerId: "w-1",
 					reusedWorkerFixtures: ["ok"],
-					reusedBeforeAllHooks: [],
+					executedBeforeAllHooks: [],
 					workerTestIndex: -1,
 					workerStepInspectionAvailable: true,
 				}),
@@ -210,7 +460,7 @@ describe("worker fixture dependency & precondition tracking", () => {
 		resetWorkerPreconditionState();
 	});
 
-	it("tracks worker-scoped fixtures, boxed user fixtures, beforeAll hooks, and filters internals across tests", () => {
+	it("tracks worker fixtures (including boxed and afterEach-initialized), beforeAll hooks, and skips internal fixtures", () => {
 		const beforeHooks1 = {
 			title: "Before Hooks",
 			category: "hook",
@@ -219,13 +469,13 @@ describe("worker fixture dependency & precondition tracking", () => {
 					title: "seed workspace",
 					category: "hook",
 					endWallTime: 1050,
+					stack: [{ file: "/app/tests/a.spec.ts", line: 5, column: 1 }],
 					steps: [
 						{
 							title: 'Fixture "seededOrg"',
 							category: "fixture",
 							stack: [{ file: "/app/fixtures.ts", line: 10, column: 1 }],
 						},
-						// A test-scoped fixture set up and torn down inside beforeAll (even count)
 						{
 							title: 'Fixture "tempBeforeAllHelper"',
 							category: "fixture",
@@ -244,6 +494,13 @@ describe("worker fixture dependency & precondition tracking", () => {
 					category: "hook",
 					steps: [],
 				},
+				// Modifier hook (must not be treated as beforeAll)
+				{
+					title: "skip modifier",
+					category: "hook",
+					endWallTime: 1060,
+					steps: [],
+				},
 			] as unknown[],
 		};
 		const afterHooks1 = {
@@ -254,8 +511,9 @@ describe("worker fixture dependency & precondition tracking", () => {
 		const steps1: unknown[] = [beforeHooks1];
 
 		const testInfo1 = {
+			testId: "t1",
+			retry: 0,
 			file: "/app/tests/a.spec.ts",
-			titlePath: ["a.spec.ts", "Suite A", "test 1"],
 			fn: async ({
 				ownerPage,
 				myOption,
@@ -267,16 +525,13 @@ describe("worker fixture dependency & precondition tracking", () => {
 				void boxedWorkerSeed;
 				void testTraceContext;
 			},
-			status: "passed" as const,
-			expectedStatus: "passed" as const,
 			_steps: steps1,
 		};
 
-		const session1 = beginFixtureDependencyTracking(testInfo1);
+		const session1 = beginFixtureDependencyTracking(testInfo1)!;
+		expect(session1).toBeDefined();
 
-		// Simulate remaining fixtures running in Before Hooks during use()
 		beforeHooks1.steps.push(
-			// Internal playwright-opentelemetry fixture (must be ignored)
 			{
 				title: 'Fixture "testTraceContext"',
 				category: "fixture",
@@ -288,13 +543,11 @@ describe("worker fixture dependency & precondition tracking", () => {
 					},
 				],
 			},
-			// Playwright internal boxed worker fixture (group === "internal", must be ignored)
 			{
 				title: 'Fixture "_browserOptions"',
 				category: "fixture",
 				group: "internal",
 			},
-			// Built-in browser (worker-scoped) + our internal wrapper override
 			{
 				title: 'Fixture "browser"',
 				category: "fixture",
@@ -310,45 +563,60 @@ describe("worker fixture dependency & precondition tracking", () => {
 					},
 				],
 			},
-			// User worker-scoped fixture
 			{
 				title: 'Fixture "ownerAuth"',
 				category: "fixture",
 				stack: [{ file: "/app/fixtures.ts", line: 25, column: 1 }],
 			},
-			// User boxed worker-scoped fixture (group === "configuration", must be kept)
 			{
 				title: 'Fixture "boxedWorkerSeed"',
 				category: "fixture",
 				group: "configuration",
 				stack: [{ file: "/app/fixtures.ts", line: 35, column: 1 }],
 			},
-			// User test-scoped fixture (will tear down in After Hooks)
 			{
 				title: 'Fixture "ownerPage"',
 				category: "fixture",
 				stack: [{ file: "/app/fixtures.ts", line: 45, column: 1 }],
 			},
-			// User auto test-scoped fixture that tears down AFTER finishFixtureDependencyTracking
 			{
 				title: 'Fixture "earlyAutoTest"',
 				category: "fixture",
 				stack: [{ file: "/app/fixtures.ts", line: 5, column: 1 }],
 			},
 		);
-		// Test-scoped ownerPage already tore down during After Hooks
-		afterHooks1.steps.push({
-			title: 'Fixture "ownerPage"',
-			category: "fixture",
-			stack: [{ file: "/app/fixtures.ts", line: 45, column: 1 }],
-		});
+		afterHooks1.steps.push(
+			{
+				title: 'Fixture "ownerPage"',
+				category: "fixture",
+				stack: [{ file: "/app/fixtures.ts", line: 45, column: 1 }],
+			},
+			// Worker fixture first set up inside afterEach hook nested under After Hooks
+			{
+				title: "afterEach hook",
+				category: "hook",
+				steps: [
+					{
+						title: 'Fixture "lateWorker"',
+						category: "fixture",
+						stack: [{ file: "/app/fixtures.ts", line: 70, column: 1 }],
+					},
+				],
+			},
+		);
 		steps1.push(afterHooks1);
 
 		const handoff1 = finishFixtureDependencyTracking(session1, testInfo1);
 		expect(handoff1).toEqual({
+			workerId: session1.workerId,
 			declaredFixtures: ["ownerPage", "myOption", "boxedWorkerSeed"],
 			reusedWorkerFixtures: [],
-			reusedBeforeAllHooks: [],
+			executedBeforeAllHooks: [
+				{
+					title: "seed workspace",
+					location: { file: "/app/tests/a.spec.ts", line: 5, column: 1 },
+				},
+			],
 			workerTestIndex: 0,
 			workerStepInspectionAvailable: true,
 		});
@@ -360,169 +628,168 @@ describe("worker fixture dependency & precondition tracking", () => {
 			stack: [{ file: "/app/fixtures.ts", line: 5, column: 1 }],
 		});
 
-		// Test #2 in the SAME suite of the SAME worker
-		const steps2: unknown[] = [
-			{
-				title: "Before Hooks",
-				category: "hook",
-				steps: [
-					{
-						title: 'Fixture "ownerPage"',
-						category: "fixture",
-						stack: [{ file: "/app/fixtures.ts", line: 45, column: 1 }],
-					},
-					{
-						title: 'Fixture "billingFixture"',
-						category: "fixture",
-						stack: [{ file: "/app/fixtures.ts", line: 60, column: 1 }],
-					},
-				],
-			},
-			{
-				title: "After Hooks",
-				category: "hook",
-				steps: [
-					{
-						title: 'Fixture "ownerPage"',
-						category: "fixture",
-						stack: [{ file: "/app/fixtures.ts", line: 45, column: 1 }],
-					},
-				],
-			},
-		];
+		// Test #2 in the same worker
 		const testInfo2 = {
+			testId: "t2",
+			retry: 0,
 			file: "/app/tests/a.spec.ts",
-			titlePath: ["a.spec.ts", "Suite A", "test 2"],
-			fn: async ({ ownerPage, billingFixture }: Record<string, unknown>) => {
-				void ownerPage;
-				void billingFixture;
-			},
-			status: "passed" as const,
-			expectedStatus: "passed" as const,
-			_steps: steps2,
-		};
-
-		const session2 = beginFixtureDependencyTracking(testInfo2);
-		const handoff2 = finishFixtureDependencyTracking(session2, testInfo2);
-		expect(handoff2).toEqual({
-			declaredFixtures: ["ownerPage", "billingFixture"],
-			reusedWorkerFixtures: [
-				"seededOrg",
-				"browser",
-				"ownerAuth",
-				"boxedWorkerSeed",
-			],
-			reusedBeforeAllHooks: ["seed workspace"],
-			workerTestIndex: 1,
-			workerStepInspectionAvailable: true,
-		});
-
-		// Test #3 in a DIFFERENT describe of the same file -> beforeAll pruned,
-		// worker fixtures (including billingFixture from Test #2) still reused!
-		const testInfo3 = {
-			file: "/app/tests/a.spec.ts",
-			titlePath: ["a.spec.ts", "Suite B", "test 3"],
 			fn: async ({ ownerPage }: Record<string, unknown>) => {
 				void ownerPage;
 			},
-			status: "passed" as const,
-			expectedStatus: "passed" as const,
-			_steps: [{ title: "Before Hooks", category: "hook", steps: [] }],
+			_steps: [
+				{
+					title: "Before Hooks",
+					category: "hook",
+					steps: [
+						{
+							title: 'Fixture "ownerPage"',
+							category: "fixture",
+							stack: [{ file: "/app/fixtures.ts", line: 45, column: 1 }],
+						},
+					],
+				},
+				{
+					title: "After Hooks",
+					category: "hook",
+					steps: [
+						{
+							title: 'Fixture "ownerPage"',
+							category: "fixture",
+							stack: [{ file: "/app/fixtures.ts", line: 45, column: 1 }],
+						},
+					],
+				},
+			],
 		};
-		const session3 = beginFixtureDependencyTracking(testInfo3);
-		const handoff3 = finishFixtureDependencyTracking(session3, testInfo3);
-		expect(handoff3).toEqual({
+
+		const session2 = beginFixtureDependencyTracking(testInfo2)!;
+		const handoff2 = finishFixtureDependencyTracking(session2, testInfo2);
+		expect(handoff2).toEqual({
+			workerId: session1.workerId,
 			declaredFixtures: ["ownerPage"],
 			reusedWorkerFixtures: [
 				"seededOrg",
 				"browser",
 				"ownerAuth",
 				"boxedWorkerSeed",
-				"billingFixture",
+				"lateWorker",
 			],
-			reusedBeforeAllHooks: [],
-			workerTestIndex: 2,
+			executedBeforeAllHooks: [],
+			priorFileBeforeAllHistory: [
+				{
+					testId: "t1",
+					hooks: [
+						{
+							title: "seed workspace",
+							location: { file: "/app/tests/a.spec.ts", line: 5, column: 1 },
+						},
+					],
+				},
+			],
+			workerTestIndex: 1,
 			workerStepInspectionAvailable: true,
 		});
 	});
 
-	it("clears tracked worker state after Worker Cleanup or test failure", () => {
-		const steps1: unknown[] = [
-			{
-				title: "Before Hooks",
-				category: "hook",
-				steps: [
-					{
-						title: "beforeAll hook",
-						category: "hook",
-						endWallTime: 1000,
-						steps: [],
-					},
-					{
-						title: 'Fixture "seededOrg"',
-						category: "fixture",
-						stack: [{ file: "/app/fixtures.ts", line: 10, column: 1 }],
-					},
-				],
-			},
-			{ title: "After Hooks", category: "hook", steps: [] },
-			{ title: "Worker Cleanup", category: "hook", steps: [] },
-		];
-		const testInfo1 = {
+	it("skips tracking when invoked inside a beforeAll hook (preventing double index/handoff)", () => {
+		const inBeforeAllTestInfo = {
+			testId: "t1",
+			retry: 0,
 			file: "/app/tests/a.spec.ts",
-			titlePath: ["a.spec.ts", "failing test"],
+			fn: async ({ ownerPage }: Record<string, unknown>) => {
+				void ownerPage;
+			},
+			_currentHookType: () => "beforeAll",
+			_steps: [],
+		};
+		expect(beginFixtureDependencyTracking(inBeforeAllTestInfo)).toBeUndefined();
+
+		const realTestInfo = {
+			testId: "t1",
+			retry: 0,
+			file: "/app/tests/a.spec.ts",
+			fn: async ({ ownerPage }: Record<string, unknown>) => {
+				void ownerPage;
+			},
+			_currentHookType: () => undefined,
+			_steps: [{ title: "Before Hooks", category: "hook", steps: [] }],
+		};
+		const session = beginFixtureDependencyTracking(realTestInfo)!;
+		expect(session.workerTestIndex).toBe(0);
+		// Second invocation for the exact same (testId, retry) is also ignored
+		expect(beginFixtureDependencyTracking(realTestInfo)).toBeUndefined();
+	});
+
+	it("clears tracked worker state after Worker Cleanup", () => {
+		const testInfo1 = {
+			testId: "t1",
+			retry: 0,
+			file: "/app/tests/a.spec.ts",
 			fn: async ({ seededOrg }: Record<string, unknown>) => {
 				void seededOrg;
 			},
-			status: "failed" as const,
-			expectedStatus: "passed" as const,
-			_steps: steps1,
+			_steps: [
+				{
+					title: "Before Hooks",
+					category: "hook",
+					steps: [
+						{
+							title: 'Fixture "seededOrg"',
+							category: "fixture",
+							stack: [{ file: "/app/fixtures.ts", line: 10, column: 1 }],
+						},
+					],
+				},
+				{ title: "After Hooks", category: "hook", steps: [] },
+				{ title: "Worker Cleanup", category: "hook", steps: [] },
+			],
 		};
-		const s1 = beginFixtureDependencyTracking(testInfo1);
+		const s1 = beginFixtureDependencyTracking(testInfo1)!;
 		finishFixtureDependencyTracking(s1, testInfo1);
 
 		const testInfo2 = {
+			testId: "t2",
+			retry: 0,
 			file: "/app/tests/a.spec.ts",
-			titlePath: ["a.spec.ts", "next test"],
 			fn: async ({ seededOrg }: Record<string, unknown>) => {
 				void seededOrg;
 			},
-			status: "passed" as const,
-			expectedStatus: "passed" as const,
 			_steps: [{ title: "Before Hooks", category: "hook", steps: [] }],
 		};
-		const s2 = beginFixtureDependencyTracking(testInfo2);
+		const s2 = beginFixtureDependencyTracking(testInfo2)!;
 		const handoff2 = finishFixtureDependencyTracking(s2, testInfo2);
 		expect(handoff2.reusedWorkerFixtures).toEqual([]);
-		expect(handoff2.reusedBeforeAllHooks).toEqual([]);
 	});
 
 	it("degrades gracefully when testInfo._steps is unavailable", () => {
 		const testInfo = {
+			testId: "t1",
+			retry: 0,
 			file: "/app/tests/a.spec.ts",
-			titlePath: ["a.spec.ts", "test 1"],
 			fn: async ({ ownerPage, testTraceContext }: Record<string, unknown>) => {
 				void ownerPage;
 				void testTraceContext;
 			},
 		};
-		const session = beginFixtureDependencyTracking(testInfo);
+		const session = beginFixtureDependencyTracking(testInfo)!;
 		const handoff = finishFixtureDependencyTracking(session, testInfo);
 		expect(handoff).toEqual({
+			workerId: session.workerId,
 			declaredFixtures: ["ownerPage"],
 			reusedWorkerFixtures: [],
-			reusedBeforeAllHooks: [],
+			executedBeforeAllHooks: [],
 			workerTestIndex: 0,
 			workerStepInspectionAvailable: false,
 		});
 	});
 
-	it("writes handoff files and supports attachFixtureData while respecting trace retention", async () => {
+	it("writes handoff files unconditionally in file mode and respects retention in attachFixtureData mode", async () => {
 		const outputDir = temporaryOutputDir();
 		const handoff: FixtureDependenciesHandoff = {
+			workerId: "w-1",
 			declaredFixtures: ["ownerPage"],
 			reusedWorkerFixtures: ["seededOrg"],
-			reusedBeforeAllHooks: ["seed workspace"],
+			executedBeforeAllHooks: [],
 			workerTestIndex: 1,
 			workerStepInspectionAvailable: true,
 		};
@@ -536,12 +803,13 @@ describe("worker fixture dependency & precondition tracking", () => {
 			attach,
 		};
 
-		// File handoff mode
+		// File handoff mode writes even under retain-on-failure (reporter cleans up in onTestEnd)
 		const fileConfig = resolvePlaywrightOpentelemetryConfig({
 			storeTraceZip: true,
+			trace: "retain-on-failure",
 		});
 		await handOffFixtureDependencies(handoff, fileConfig, {
-			trace: "on",
+			trace: "retain-on-failure",
 			testInfo,
 		});
 		const filePath = path.join(
@@ -551,7 +819,7 @@ describe("worker fixture dependency & precondition tracking", () => {
 		expect(JSON.parse(await fs.readFile(filePath, "utf-8"))).toEqual(handoff);
 		expect(attach).not.toHaveBeenCalled();
 
-		// attachFixtureData mode (merge-reports)
+		// attachFixtureData mode attaches when retained
 		const attachConfig = resolvePlaywrightOpentelemetryConfig({
 			storeTraceZip: true,
 			attachFixtureData: true,
@@ -565,14 +833,14 @@ describe("worker fixture dependency & precondition tracking", () => {
 			contentType: "application/json",
 		});
 
-		// Non-retained test (passed under retain-on-failure) skips handoff
+		// attachFixtureData skips attachment when test is not retained
 		attach.mockClear();
-		const retainOnFailureConfig = resolvePlaywrightOpentelemetryConfig({
+		const retainOnFailureAttachConfig = resolvePlaywrightOpentelemetryConfig({
 			storeTraceZip: true,
 			attachFixtureData: true,
 			trace: "retain-on-failure",
 		});
-		await handOffFixtureDependencies(handoff, retainOnFailureConfig, {
+		await handOffFixtureDependencies(handoff, retainOnFailureAttachConfig, {
 			trace: "retain-on-failure",
 			testInfo,
 		});
@@ -592,9 +860,10 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		await fs.writeFile(
 			path.join(handoffDir, FIXTURE_DEPENDENCIES_HANDOFF_FILE),
 			JSON.stringify({
+				workerId: "worker-a",
 				declaredFixtures: ["ownerPage", "myOption", "boxedHelper"],
 				reusedWorkerFixtures: ["seededOrg", "ownerAuth"],
-				reusedBeforeAllHooks: ["seed workspace"],
+				executedBeforeAllHooks: [],
 				workerTestIndex: 1,
 				workerStepInspectionAvailable: true,
 			}),
@@ -611,47 +880,13 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 			expect.objectContaining({
 				[ATTR_TEST_FIXTURES]: ["ownerPage", "myOption", "boxedHelper"],
 				[ATTR_WORKER_REUSED_FIXTURES]: ["seededOrg", "ownerAuth"],
-				[ATTR_WORKER_REUSED_BEFORE_ALL]: ["seed workspace"],
 				[ATTR_WORKER_TEST_INDEX]: 1,
 			}),
 		);
 		expect(existsSync(fixtureHandoffRoot(outputDir))).toBe(false);
 	});
 
-	it("emits fixture dependency attributes from attachFixtureData attachments and omits empty reused arrays", async () => {
-		await runReporterTest({
-			test: { title: "cold worker attached test" },
-			result: {
-				attachments: [
-					retainedTraceAttachment(),
-					{
-						name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
-						contentType: "application/json",
-						body: Buffer.from(
-							JSON.stringify({
-								declaredFixtures: ["ownerPage"],
-								reusedWorkerFixtures: [],
-								reusedBeforeAllHooks: [],
-								workerTestIndex: 0,
-								workerStepInspectionAvailable: true,
-							}),
-						),
-					},
-				],
-			},
-		});
-
-		const [spans] = vi.mocked(sendSpans).mock.calls[0];
-		const testSpan = spans.find((span) => span.name === TEST_SPAN_NAME)!;
-		expect(testSpan.attributes[ATTR_TEST_FIXTURES]).toEqual(["ownerPage"]);
-		expect(testSpan.attributes[ATTR_WORKER_TEST_INDEX]).toBe(0);
-		expect(testSpan.attributes).not.toHaveProperty(ATTR_WORKER_REUSED_FIXTURES);
-		expect(testSpan.attributes).not.toHaveProperty(
-			ATTR_WORKER_REUSED_BEFORE_ALL,
-		);
-	});
-
-	it("warns and gracefully degrades when fixture-dependencies handoff is malformed", async () => {
+	it("does NOT backfill playwright.test.fixtures from Before Hooks when handoff is absent or malformed", async () => {
 		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {
 			await runReporterTest({
@@ -671,7 +906,7 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 							category: "hook",
 							steps: [
 								{
-									title: 'Fixture "fallbackFixture"',
+									title: 'Fixture "autoHooked"',
 									category: "fixture",
 								},
 							],
@@ -685,15 +920,396 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 			);
 			const [spans] = vi.mocked(sendSpans).mock.calls[0];
 			const testSpan = spans.find((span) => span.name === TEST_SPAN_NAME)!;
-			expect(testSpan.attributes[ATTR_TEST_FIXTURES]).toEqual([
-				"fallbackFixture",
-			]);
+			expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_FIXTURES);
 		} finally {
 			warnSpy.mockRestore();
 		}
 	});
 
-	it("falls back to reporter-side step tracking across tests in the same worker when fixture handoff is absent", async () => {
+	it("attributes file-level, outer-describe, anonymous-describe, same-titled describe, and duplicate-title beforeAll hooks accurately", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const outputDir = temporaryOutputDir();
+		const file = "/tests/suites.spec.ts";
+
+		const fileSuite = makeSuite("file", "suites.spec.ts", {
+			location: { file, line: 1 },
+			outputDir,
+		});
+		const describeA = makeSuite("describe", "A", {
+			parent: fileSuite,
+			location: { file, line: 10 },
+		});
+		const describeA1 = makeSuite("describe", "A1", {
+			parent: describeA,
+			location: { file, line: 15 },
+		});
+		const describeB = makeSuite("describe", "B", {
+			parent: fileSuite,
+			location: { file, line: 30 },
+		});
+		const anonDescribe = makeSuite("describe", "", {
+			parent: fileSuite,
+			location: { file, line: 40 },
+		});
+		const dup1 = makeSuite("describe", "dup", {
+			parent: fileSuite,
+			location: { file, line: 50 },
+		});
+		const dup2 = makeSuite("describe", "dup", {
+			parent: fileSuite,
+			location: { file, line: 60 },
+		});
+
+		reporter.onBegin(buildConfig({ outputDir }), {
+			allTests: () => [],
+		} as never);
+
+		const runOne = (
+			test: TestCase,
+			index: number,
+			executedBeforeAllHooks: FixtureDependenciesHandoff["executedBeforeAllHooks"],
+		) => {
+			const result = buildTestResult({
+				attachments: [
+					retainedTraceAttachment(),
+					{
+						name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+						contentType: "application/json",
+						body: Buffer.from(
+							JSON.stringify({
+								workerId: "worker-suite-test",
+								declaredFixtures: [],
+								reusedWorkerFixtures: [],
+								executedBeforeAllHooks,
+								workerTestIndex: index,
+								workerStepInspectionAvailable: true,
+							}),
+						),
+					},
+				],
+			});
+			Object.assign(result, { workerIndex: 0 });
+			reporter.onTestEnd(test, result);
+		};
+
+		// 0: a11 inside A > A1 executes file-level beforeAll (line 3) AND describe A's beforeAll (line 12)
+		runOne(makeTestInSuite("t0", "a11", describeA1, 18), 0, [
+			{ title: "beforeAll hook", location: { file, line: 3, column: 1 } },
+			{ title: "beforeAll hook", location: { file, line: 12, column: 1 } },
+		]);
+		// 1: a2 directly in A -> A1 exited, A & file still active -> BOTH hooks reused (2 distinct entries!)
+		runOne(makeTestInSuite("t1", "a2", describeA, 25), 1, []);
+		// 2: b1 in B -> A exited, file still active -> file's hook reused, B runs its own beforeAll (line 32)
+		runOne(makeTestInSuite("t2", "b1", describeB, 35), 2, [
+			{ title: "beforeAll hook", location: { file, line: 32, column: 1 } },
+		]);
+		// 3: anon1 in anonymous describe -> B exited, file still active, anon runs "anon seed" (line 42)
+		runOne(makeTestInSuite("t3", "anon1", anonDescribe, 44), 3, [
+			{ title: "anon seed", location: { file, line: 42, column: 1 } },
+		]);
+		// 4: top-level test after anonymous describe -> anonDescribe exited! Only file's hook stays active!
+		runOne(makeTestInSuite("t4", "afterAnon", fileSuite, 48), 4, []);
+		// 5: dup1 runs "dup seed" (line 52)
+		runOne(makeTestInSuite("t5", "d1", dup1, 54), 5, [
+			{ title: "dup seed", location: { file, line: 52, column: 1 } },
+		]);
+		// 6: dup2 (same title "dup", different Suite object!) -> dup1 exited! Only file's hook stays active!
+		runOne(makeTestInSuite("t6", "d2", dup2, 64), 6, []);
+
+		await reporter.onEnd({} as never);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const byTitle = new Map(
+			spans
+				.filter((span) => span.name === TEST_SPAN_NAME)
+				.map((span) => [String(span.attributes["test.case.title"]), span]),
+		);
+
+		expect(byTitle.get("a11")!.attributes).not.toHaveProperty(
+			ATTR_WORKER_REUSED_BEFORE_ALL,
+		);
+		expect(
+			byTitle.get("a2")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["beforeAll hook", "beforeAll hook"]);
+		expect(
+			byTitle.get("b1")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["beforeAll hook"]);
+		expect(
+			byTitle.get("anon1")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["beforeAll hook"]);
+		expect(
+			byTitle.get("afterAnon")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["beforeAll hook"]);
+		expect(
+			byTitle.get("d1")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["beforeAll hook"]);
+		expect(
+			byTitle.get("d2")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["beforeAll hook"]);
+	});
+
+	it("keeps worker index and reused fixtures consistent when a later test has no handoff (e.g. throwing beforeAll)", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const outputDir = temporaryOutputDir();
+		const file = "/tests/beforeall-fail.spec.ts";
+		const fileSuite = makeSuite("file", "beforeall-fail.spec.ts", {
+			location: { file, line: 1 },
+			outputDir,
+		});
+		reporter.onBegin(buildConfig({ outputDir }), {
+			allTests: () => [],
+		} as never);
+
+		// Test #1 & #2 have handoffs on workerIndex 0; test #1 initializes worker fixture `wf`
+		const r1 = buildTestResult({
+			steps: [
+				{
+					title: "Before Hooks",
+					category: "hook",
+					steps: [
+						{
+							title: 'Fixture "wf"',
+							category: "fixture",
+							location: { file: "/tests/f.ts", line: 1 },
+						},
+					],
+				},
+			],
+			attachments: [
+				retainedTraceAttachment(),
+				{
+					name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+					contentType: "application/json",
+					body: Buffer.from(
+						JSON.stringify({
+							workerId: "w-1",
+							declaredFixtures: ["wf"],
+							reusedWorkerFixtures: [],
+							executedBeforeAllHooks: [],
+							workerTestIndex: 0,
+							workerStepInspectionAvailable: true,
+						}),
+					),
+				},
+			],
+		});
+		Object.assign(r1, { workerIndex: 0 });
+		reporter.onTestEnd(makeTestInSuite("t1", "pass 1", fileSuite, 10), r1);
+
+		const r2 = buildTestResult({
+			attachments: [
+				retainedTraceAttachment(),
+				{
+					name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+					contentType: "application/json",
+					body: Buffer.from(
+						JSON.stringify({
+							workerId: "w-1",
+							declaredFixtures: ["wf"],
+							reusedWorkerFixtures: ["wf"],
+							executedBeforeAllHooks: [],
+							workerTestIndex: 1,
+							workerStepInspectionAvailable: true,
+						}),
+					),
+				},
+			],
+		});
+		Object.assign(r2, { workerIndex: 0 });
+		reporter.onTestEnd(makeTestInSuite("t2", "pass 2", fileSuite, 20), r2);
+
+		// Test #3 has NO handoff (e.g. beforeAll threw before testTraceContext ran)
+		const r3 = buildTestResult({
+			status: "failed",
+			attachments: [retainedTraceAttachment()],
+			steps: [
+				{
+					title: "Worker Cleanup",
+					category: "hook",
+					steps: [
+						{
+							title: 'Fixture "wf"',
+							category: "fixture",
+							location: { file: "/tests/f.ts", line: 1 },
+						},
+					],
+				},
+			],
+		});
+		Object.assign(r3, { workerIndex: 0 });
+		reporter.onTestEnd(
+			makeTestInSuite("t3", "beforeAll throws", fileSuite, 30),
+			r3,
+		);
+
+		await reporter.onEnd({} as never);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
+		expect(testSpans[2].attributes[ATTR_WORKER_TEST_INDEX]).toBe(2);
+		expect(testSpans[2].attributes[ATTR_WORKER_REUSED_FIXTURES]).toEqual([
+			"wf",
+		]);
+	});
+
+	it("isolates shards with identical workerIndex: 0 in merge-reports via unique workerId", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const outputDir = temporaryOutputDir();
+		const file = "/tests/sharded.spec.ts";
+		const fileSuite = makeSuite("file", "sharded.spec.ts", {
+			location: { file, line: 1 },
+			outputDir,
+		});
+		reporter.onBegin(buildConfig({ outputDir }), {
+			allTests: () => [],
+		} as never);
+
+		// Shard 1 worker 0 runs test 1 with beforeAll("shard1 seed")
+		const r1 = buildTestResult({
+			attachments: [
+				retainedTraceAttachment(),
+				{
+					name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+					contentType: "application/json",
+					body: Buffer.from(
+						JSON.stringify({
+							workerId: "shard-1-worker-0",
+							declaredFixtures: ["page"],
+							reusedWorkerFixtures: [],
+							executedBeforeAllHooks: [
+								{
+									title: "shard1 seed",
+									location: { file, line: 3, column: 1 },
+								},
+							],
+							workerTestIndex: 0,
+							workerStepInspectionAvailable: true,
+						}),
+					),
+				},
+			],
+		});
+		Object.assign(r1, { workerIndex: 0 });
+		reporter.onTestEnd(
+			makeTestInSuite("s1t1", "shard 1 test", fileSuite, 10),
+			r1,
+		);
+
+		// Shard 2 worker 0 (same workerIndex: 0, different workerId!) must NOT inherit shard 1's beforeAll
+		const r2 = buildTestResult({
+			attachments: [
+				retainedTraceAttachment(),
+				{
+					name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+					contentType: "application/json",
+					body: Buffer.from(
+						JSON.stringify({
+							workerId: "shard-2-worker-0",
+							declaredFixtures: ["page"],
+							reusedWorkerFixtures: [],
+							executedBeforeAllHooks: [],
+							workerTestIndex: 0,
+							workerStepInspectionAvailable: true,
+						}),
+					),
+				},
+			],
+		});
+		Object.assign(r2, { workerIndex: 0 });
+		reporter.onTestEnd(
+			makeTestInSuite("s2t1", "shard 2 test", fileSuite, 20),
+			r2,
+		);
+
+		await reporter.onEnd({} as never);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
+		expect(testSpans[1].attributes[ATTR_WORKER_TEST_INDEX]).toBe(0);
+		expect(testSpans[1].attributes).not.toHaveProperty(
+			ATTR_WORKER_REUSED_BEFORE_ALL,
+		);
+	});
+
+	it("reconstructs beforeAll reuse from priorFileBeforeAllHistory when earlier passing test was not attached under retain-on-failure", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const outputDir = temporaryOutputDir();
+		const file = "/tests/retain.spec.ts";
+		const otelConfig = {
+			otlpEndpoint: { url: "http://localhost:4317/v1/traces" },
+			trace: "retain-on-failure",
+			attachFixtureData: true,
+			debug: false,
+		};
+		const fileSuite = makeSuite("file", "retain.spec.ts", {
+			location: { file, line: 1 },
+			outputDir,
+			otelConfig,
+		});
+		const describeA = makeSuite("describe", "Suite A", {
+			parent: fileSuite,
+			location: { file, line: 5 },
+		});
+		reporter.onBegin(buildConfig({ outputDir }), {
+			allTests: () => [],
+		} as never);
+
+		// Test #1 passed -> NOT retained, NO attachment
+		const r1 = buildTestResult({ status: "passed", attachments: [] });
+		Object.assign(r1, { workerIndex: 0 });
+		reporter.onTestEnd(makeTestInSuite("t1", "passing 1", describeA, 10), r1);
+
+		// Test #2 failed -> retained, attaches handoff with priorFileBeforeAllHistory
+		const r2 = buildTestResult({
+			status: "failed",
+			attachments: [
+				retainedTraceAttachment(),
+				{
+					name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+					contentType: "application/json",
+					body: Buffer.from(
+						JSON.stringify({
+							workerId: "w-retain",
+							declaredFixtures: ["ownerPage"],
+							reusedWorkerFixtures: ["seededOrg"],
+							executedBeforeAllHooks: [],
+							priorFileBeforeAllHistory: [
+								{
+									testId: "t1",
+									hooks: [
+										{
+											title: "seed suite A",
+											location: { file, line: 7, column: 1 },
+										},
+									],
+								},
+							],
+							workerTestIndex: 1,
+							workerStepInspectionAvailable: true,
+						}),
+					),
+				},
+			],
+		});
+		Object.assign(r2, { workerIndex: 0 });
+		reporter.onTestEnd(makeTestInSuite("t2", "failing 2", describeA, 20), r2);
+
+		await reporter.onEnd({} as never);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
+		expect(testSpans).toHaveLength(1);
+		expect(testSpans[0].attributes).toEqual(
+			expect.objectContaining({
+				[ATTR_TEST_FIXTURES]: ["ownerPage"],
+				[ATTR_WORKER_REUSED_FIXTURES]: ["seededOrg"],
+				[ATTR_WORKER_REUSED_BEFORE_ALL]: ["seed suite A"],
+				[ATTR_WORKER_TEST_INDEX]: 1,
+			}),
+		);
+	});
+
+	it("falls back to reporter-side odd-occurrence step tracking when fixture handoff is absent", async () => {
 		const reporter = new PlaywrightOpentelemetryReporter();
 		const outputDir = temporaryOutputDir();
 		const otelConfig = {
@@ -704,24 +1320,33 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 			allTests: () => [],
 		} as never);
 
-		// Test #1 on worker 0: runs beforeAll hook + worker fixture seededOrg + test fixture ownerPage
-		const test1 = buildTestCase(
-			{
-				id: "t1",
-				title: "first",
-				titlePath: ["", "chromium", "a.spec.ts", "Suite", "first"],
-				location: { file: "/tests/a.spec.ts", line: 10 },
-			},
+		const file = "/tests/a.spec.ts";
+		const fileSuite = makeSuite("file", "a.spec.ts", {
+			location: { file, line: 1 },
 			outputDir,
 			otelConfig,
-		);
+		});
+		const suite = makeSuite("describe", "Suite", {
+			parent: fileSuite,
+			location: { file, line: 5 },
+		});
+
 		const result1 = buildTestResult({
 			steps: [
 				{
 					title: "Before Hooks",
 					category: "hook",
 					steps: [
-						{ title: "beforeAll hook", category: "hook" },
+						{
+							title: "beforeAll hook",
+							category: "hook",
+							location: { file, line: 7 },
+							steps: [
+								// Test-scoped request inside beforeAll (setup + teardown = even -> NOT worker!)
+								{ title: 'Fixture "request"', category: "fixture" },
+								{ title: 'Fixture "request"', category: "fixture" },
+							],
+						},
 						{
 							title: 'Fixture "seededOrg"',
 							category: "fixture",
@@ -748,19 +1373,8 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 			],
 		});
 		Object.assign(result1, { workerIndex: 0 });
-		reporter.onTestEnd(test1, result1);
+		reporter.onTestEnd(makeTestInSuite("t1", "first", suite, 10), result1);
 
-		// Test #2 on worker 0 in same suite: reuses seededOrg & beforeAll hook
-		const test2 = buildTestCase(
-			{
-				id: "t2",
-				title: "second",
-				titlePath: ["", "chromium", "a.spec.ts", "Suite", "second"],
-				location: { file: "/tests/a.spec.ts", line: 20 },
-			},
-			outputDir,
-			otelConfig,
-		);
 		const result2 = buildTestResult({
 			steps: [
 				{
@@ -788,29 +1402,41 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 			],
 		});
 		Object.assign(result2, { workerIndex: 0 });
-		reporter.onTestEnd(test2, result2);
+		reporter.onTestEnd(makeTestInSuite("t2", "second", suite, 20), result2);
+
+		// Test #3 is expected-to-fail (`test.fail()`): worker continues without resetting!
+		const result3 = buildTestResult({
+			status: "failed",
+			steps: [],
+		});
+		Object.assign(result3, { workerIndex: 0 });
+		reporter.onTestEnd(
+			makeTestInSuite("t3", "expected fail", suite, 30, "failed"),
+			result3,
+		);
+
+		// Test #4 after expected fail still sees reused worker fixtures & beforeAll
+		const result4 = buildTestResult({ steps: [] });
+		Object.assign(result4, { workerIndex: 0 });
+		reporter.onTestEnd(
+			makeTestInSuite("t4", "after expected fail", suite, 40),
+			result4,
+		);
 
 		await reporter.onEnd({} as never);
 
 		const [spans] = vi.mocked(sendSpans).mock.calls[0];
 		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
-		expect(testSpans).toHaveLength(2);
+		expect(testSpans).toHaveLength(4);
 
-		// Test #1
-		expect(testSpans[0].attributes[ATTR_TEST_FIXTURES]).toEqual([
-			"seededOrg",
-			"ownerPage",
-		]);
+		// Reporter-only mode omits playwright.test.fixtures (no misleading backfill)
+		expect(testSpans[0].attributes).not.toHaveProperty(ATTR_TEST_FIXTURES);
 		expect(testSpans[0].attributes[ATTR_WORKER_TEST_INDEX]).toBe(0);
 		expect(testSpans[0].attributes).not.toHaveProperty(
 			ATTR_WORKER_REUSED_FIXTURES,
 		);
-		expect(testSpans[0].attributes).not.toHaveProperty(
-			ATTR_WORKER_REUSED_BEFORE_ALL,
-		);
 
-		// Test #2
-		expect(testSpans[1].attributes[ATTR_TEST_FIXTURES]).toEqual(["ownerPage"]);
+		expect(testSpans[1].attributes).not.toHaveProperty(ATTR_TEST_FIXTURES);
 		expect(testSpans[1].attributes[ATTR_WORKER_TEST_INDEX]).toBe(1);
 		expect(testSpans[1].attributes[ATTR_WORKER_REUSED_FIXTURES]).toEqual([
 			"seededOrg",
@@ -818,5 +1444,61 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		expect(testSpans[1].attributes[ATTR_WORKER_REUSED_BEFORE_ALL]).toEqual([
 			"beforeAll hook",
 		]);
+
+		expect(testSpans[3].attributes[ATTR_WORKER_TEST_INDEX]).toBe(3);
+		expect(testSpans[3].attributes[ATTR_WORKER_REUSED_FIXTURES]).toEqual([
+			"seededOrg",
+		]);
+		expect(testSpans[3].attributes[ATTR_WORKER_REUSED_BEFORE_ALL]).toEqual([
+			"beforeAll hook",
+		]);
+	});
+
+	it("resets fallback worker state when a test fails unexpectedly without Worker Cleanup", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const outputDir = temporaryOutputDir();
+		const otelConfig = {
+			otlpEndpoint: { url: "http://localhost:4317/v1/traces" },
+			debug: false,
+		};
+		reporter.onBegin(buildConfig({ outputDir }), {
+			allTests: () => [],
+		} as never);
+
+		const t1 = buildTestCase(
+			{ id: "f1", title: "fails" },
+			outputDir,
+			otelConfig,
+		);
+		const r1 = buildTestResult({
+			status: "failed",
+			steps: [
+				{
+					title: "Before Hooks",
+					category: "hook",
+					steps: [{ title: 'Fixture "seededOrg"', category: "fixture" }],
+				},
+			],
+		});
+		Object.assign(r1, { workerIndex: 0 });
+		reporter.onTestEnd(t1, r1);
+
+		const t2 = buildTestCase(
+			{ id: "f2", title: "after fail" },
+			outputDir,
+			otelConfig,
+		);
+		const r2 = buildTestResult({ steps: [] });
+		Object.assign(r2, { workerIndex: 0 });
+		reporter.onTestEnd(t2, r2);
+
+		await reporter.onEnd({} as never);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
+		expect(testSpans[1].attributes[ATTR_WORKER_TEST_INDEX]).toBe(0);
+		expect(testSpans[1].attributes).not.toHaveProperty(
+			ATTR_WORKER_REUSED_FIXTURES,
+		);
 	});
 });

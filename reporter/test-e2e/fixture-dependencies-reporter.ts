@@ -7,21 +7,14 @@ import type {
 	TestResult,
 } from "@playwright/test/reporter";
 import { BlobReader, TextWriter, ZipReader } from "@zip.js/zip.js";
+import { INTERNAL_FIXTURE_NAMES } from "../src/shared/fixture-dependencies";
 
 const SPEC_FILE = "fixture-dependencies.spec.ts";
 const TRACE_FILE = "traces/playwright-opentelemetry.json";
+const EXPECTED_FULL_SUITE_TEST_COUNT = 9;
 
-const INTERNAL_FIXTURE_NAMES = new Set([
-	"playwrightOpentelemetry",
-	"_playwrightOpentelemetryReporterCheck",
-	"_playwrightOpentelemetryApiRequests",
-	"_playwrightOpentelemetryNewContexts",
-	"_playwrightOpentelemetryLiveContexts",
-	"testTraceInfo",
-	"testTraceContext",
-	"browserPageTracker",
-	"browserContextCapture",
-	"screencastCapture",
+const FORBIDDEN_INTERNAL_FIXTURES = new Set([
+	...INTERNAL_FIXTURE_NAMES,
 	"_browserOptions",
 	"_reuseContext",
 ]);
@@ -46,6 +39,10 @@ type OtlpValue = {
 /**
  * Verifies the OTLP fixture dependency and worker precondition attributes
  * written by `playwright-opentelemetry` for `./fixture-dependencies.spec.ts`.
+ *
+ * Always checks declared fixtures and internal-fixture filtering on any test
+ * that ran; checks exact cross-test worker indices and reuse sequences only
+ * when the full spec ran (so `--grep` filtering works cleanly).
  */
 export default class FixtureDependenciesReporter implements Reporter {
 	private lastAttempts = new Map<string, TestCase>();
@@ -58,13 +55,15 @@ export default class FixtureDependenciesReporter implements Reporter {
 	}
 
 	async onEnd(): Promise<{ status?: FullResult["status"] } | undefined> {
+		const checkFullSequence =
+			this.lastAttempts.size === EXPECTED_FULL_SUITE_TEST_COUNT;
 		for (const test of this.lastAttempts.values()) {
 			const trace = await readTrace(test);
 			if (!trace) {
 				this.problems.push(`${test.title}: no trace ZIP`);
 				continue;
 			}
-			this.verify(test, trace);
+			this.verify(test, trace, checkFullSequence);
 		}
 
 		if (this.problems.length === 0) {
@@ -80,7 +79,11 @@ export default class FixtureDependenciesReporter implements Reporter {
 		return false;
 	}
 
-	private verify(test: TestCase, trace: OtlpExport): void {
+	private verify(
+		test: TestCase,
+		trace: OtlpExport,
+		checkFullSequence: boolean,
+	): void {
 		const spans = trace.resourceSpans.flatMap((resource) =>
 			resource.scopeSpans.flatMap((scope) => scope.spans),
 		);
@@ -102,7 +105,7 @@ export default class FixtureDependenciesReporter implements Reporter {
 			| number
 			| undefined;
 
-		// Never leak playwright-opentelemetry or Playwright internal fixtures
+		// Always verify no playwright-opentelemetry or Playwright internal fixtures leak
 		for (const listName of [
 			"playwright.test.fixtures",
 			"playwright.worker.reused_fixtures",
@@ -110,7 +113,7 @@ export default class FixtureDependenciesReporter implements Reporter {
 			const list = attrs[listName];
 			if (Array.isArray(list)) {
 				for (const item of list) {
-					if (INTERNAL_FIXTURE_NAMES.has(String(item))) {
+					if (FORBIDDEN_INTERNAL_FIXTURES.has(String(item))) {
 						this.problems.push(
 							`${test.title}: leaked internal fixture "${item}" in ${listName}`,
 						);
@@ -135,19 +138,21 @@ export default class FixtureDependenciesReporter implements Reporter {
 					"customGreeting",
 					"userProfile",
 				]);
-				this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 0);
-				this.assertEqual(
-					test.title,
-					"reusedFixtures",
-					reusedFixtures,
-					undefined,
-				);
-				this.assertEqual(
-					test.title,
-					"reusedBeforeAll",
-					reusedBeforeAll,
-					undefined,
-				);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 0);
+					this.assertEqual(
+						test.title,
+						"reusedFixtures",
+						reusedFixtures,
+						undefined,
+					);
+					this.assertEqual(
+						test.title,
+						"reusedBeforeAll",
+						reusedBeforeAll,
+						undefined,
+					);
+				}
 				break;
 
 			case "option and boxed test 1":
@@ -156,13 +161,6 @@ export default class FixtureDependenciesReporter implements Reporter {
 					"boxedHelper",
 					"boxedWorkerSeed",
 				]);
-				this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 1);
-				this.assertEqual(
-					test.title,
-					"reusedFixtures",
-					reusedFixtures,
-					undefined,
-				);
 				this.assertExcludes(
 					test.title,
 					"beforeHookFixtureSteps",
@@ -173,6 +171,15 @@ export default class FixtureDependenciesReporter implements Reporter {
 						'Fixture "boxedWorkerSeed"',
 					],
 				);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 1);
+					this.assertEqual(
+						test.title,
+						"reusedFixtures",
+						reusedFixtures,
+						undefined,
+					);
+				}
 				break;
 
 			case "option and boxed test 2":
@@ -181,53 +188,59 @@ export default class FixtureDependenciesReporter implements Reporter {
 					"boxedHelper",
 					"boxedWorkerSeed",
 				]);
-				this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 2);
-				this.assertEqual(test.title, "reusedFixtures", reusedFixtures, [
-					"boxedWorkerSeed",
-				]);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 2);
+					this.assertEqual(test.title, "reusedFixtures", reusedFixtures, [
+						"boxedWorkerSeed",
+					]);
+				}
 				break;
 
-			case "worker reuse test 1 initializes worker fixtures and runs beforeAll":
+			case "worker reuse test 1 initializes worker fixtures and runs outer beforeAll":
 				this.assertEqual(test.title, "fixtures", fixtures, ["ownerPage"]);
-				this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 3);
-				this.assertEqual(test.title, "reusedFixtures", reusedFixtures, [
-					"boxedWorkerSeed",
-				]);
-				this.assertEqual(
-					test.title,
-					"reusedBeforeAll",
-					reusedBeforeAll,
-					undefined,
-				);
-				this.assertIncludes(
-					test.title,
-					"beforeHookFixtureSteps",
-					beforeHookFixtureSteps,
-					['Fixture "seededOrg"', 'Fixture "ownerAuth"'],
-				);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 3);
+					this.assertEqual(test.title, "reusedFixtures", reusedFixtures, [
+						"boxedWorkerSeed",
+					]);
+					this.assertEqual(
+						test.title,
+						"reusedBeforeAll",
+						reusedBeforeAll,
+						undefined,
+					);
+					this.assertIncludes(
+						test.title,
+						"beforeHookFixtureSteps",
+						beforeHookFixtureSteps,
+						['Fixture "seededOrg"', 'Fixture "ownerAuth"'],
+					);
+				}
 				break;
 
-			case "worker reuse test 2 reuses worker fixtures and beforeAll":
+			case "worker reuse test 2 reuses worker fixtures and outer beforeAll after nested describe exits":
 				this.assertEqual(test.title, "fixtures", fixtures, [
 					"ownerPage",
 					"seededOrg",
 				]);
-				this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 4);
-				this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
-					"boxedWorkerSeed",
-					"seededOrg",
-					"ownerAuth",
-					"browser",
-				]);
-				this.assertEqual(test.title, "reusedBeforeAll", reusedBeforeAll, [
-					"seed workspace",
-				]);
-				this.assertExcludes(
-					test.title,
-					"beforeHookFixtureSteps",
-					beforeHookFixtureSteps,
-					['Fixture "seededOrg"', 'Fixture "ownerAuth"', 'Fixture "browser"'],
-				);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 4);
+					this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
+						"boxedWorkerSeed",
+						"seededOrg",
+						"ownerAuth",
+						"browser",
+					]);
+					this.assertEqual(test.title, "reusedBeforeAll", reusedBeforeAll, [
+						"seed workspace",
+					]);
+					this.assertExcludes(
+						test.title,
+						"beforeHookFixtureSteps",
+						beforeHookFixtureSteps,
+						['Fixture "seededOrg"', 'Fixture "ownerAuth"', 'Fixture "browser"'],
+					);
+				}
 				break;
 
 			case "worker reuse test 3 initializes an additional worker fixture":
@@ -235,37 +248,65 @@ export default class FixtureDependenciesReporter implements Reporter {
 					"ownerPage",
 					"billingAccount",
 				]);
-				this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 5);
-				this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
-					"boxedWorkerSeed",
-					"seededOrg",
-					"ownerAuth",
-					"browser",
-				]);
-				this.assertExcludes(test.title, "reusedFixtures", reusedFixtures, [
-					"billingAccount",
-				]);
-				this.assertEqual(test.title, "reusedBeforeAll", reusedBeforeAll, [
-					"seed workspace",
-				]);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 5);
+					this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
+						"boxedWorkerSeed",
+						"seededOrg",
+						"ownerAuth",
+						"browser",
+					]);
+					this.assertExcludes(test.title, "reusedFixtures", reusedFixtures, [
+						"billingAccount",
+					]);
+					this.assertEqual(test.title, "reusedBeforeAll", reusedBeforeAll, [
+						"seed workspace",
+					]);
+				}
 				break;
 
-			case "worker reuse test 4 keeps worker fixtures but drops exited beforeAll":
+			case "anonymous describe test initializes afterEach worker fixture":
 				this.assertEqual(test.title, "fixtures", fixtures, ["ownerPage"]);
-				this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 6);
-				this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
-					"boxedWorkerSeed",
-					"seededOrg",
-					"ownerAuth",
-					"browser",
-					"billingAccount",
-				]);
-				this.assertEqual(
-					test.title,
-					"reusedBeforeAll",
-					reusedBeforeAll,
-					undefined,
-				);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 6);
+					this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
+						"boxedWorkerSeed",
+						"seededOrg",
+						"ownerAuth",
+						"browser",
+						"billingAccount",
+					]);
+					this.assertExcludes(test.title, "reusedFixtures", reusedFixtures, [
+						"lateWorker",
+					]);
+					this.assertEqual(
+						test.title,
+						"reusedBeforeAll",
+						reusedBeforeAll,
+						undefined,
+					);
+				}
+				break;
+
+			case "worker reuse test 4 keeps all worker fixtures including lateWorker and drops exited beforeAlls":
+				this.assertEqual(test.title, "fixtures", fixtures, ["ownerPage"]);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 7);
+					this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
+						"boxedWorkerSeed",
+						"seededOrg",
+						"ownerAuth",
+						"browser",
+						"billingAccount",
+						"lateWorker",
+					]);
+					this.assertEqual(
+						test.title,
+						"reusedBeforeAll",
+						reusedBeforeAll,
+						undefined,
+					);
+				}
 				break;
 
 			case "attached handoff test preserves declared and reused fixtures":
@@ -273,20 +314,23 @@ export default class FixtureDependenciesReporter implements Reporter {
 					"seededOrg",
 					"ownerPage",
 				]);
-				this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 7);
-				this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
-					"boxedWorkerSeed",
-					"seededOrg",
-					"ownerAuth",
-					"browser",
-					"billingAccount",
-				]);
-				this.assertEqual(
-					test.title,
-					"reusedBeforeAll",
-					reusedBeforeAll,
-					undefined,
-				);
+				if (checkFullSequence) {
+					this.assertEqual(test.title, "workerTestIndex", workerTestIndex, 8);
+					this.assertIncludes(test.title, "reusedFixtures", reusedFixtures, [
+						"boxedWorkerSeed",
+						"seededOrg",
+						"ownerAuth",
+						"browser",
+						"billingAccount",
+						"lateWorker",
+					]);
+					this.assertEqual(
+						test.title,
+						"reusedBeforeAll",
+						reusedBeforeAll,
+						undefined,
+					);
+				}
 				break;
 
 			default:

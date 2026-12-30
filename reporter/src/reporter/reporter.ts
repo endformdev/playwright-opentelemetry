@@ -42,14 +42,9 @@ import {
 	parseApiRequestsHandoff,
 } from "../shared/api-requests";
 import {
-	commonPrefixLength,
-	dedupeStrings,
-	extractFixtureNameFromStepTitle,
 	FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
 	type FixtureDependenciesHandoff,
 	isInternalFixtureFile,
-	isInternalFixtureName,
-	isSuitePathPrefix,
 	parseFixtureDependenciesHandoff,
 } from "../shared/fixture-dependencies";
 import {
@@ -99,6 +94,7 @@ import {
 import { extractScreenshotsFromPlaywrightTrace } from "./legacy/trace-zip-screenshots";
 import { sendSpans } from "./sender";
 import { createTraceZipBlob, writeTraceZip } from "./trace-zip-builder";
+import { ReporterWorkerPreconditionTracker } from "./worker-preconditions";
 
 export type { Span } from "../shared/otel";
 
@@ -145,7 +141,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 	private spanBatches: SpanBatch[] = [];
 	private pendingTraceArtifacts: PendingTraceArtifact[] = [];
 	private fixtureHandoffRoots = new Set<string>();
-	private fallbackWorkerStates = new Map<number, FallbackWorkerState>();
+	private workerPreconditions = new ReporterWorkerPreconditionTracker();
 	private rootDir?: string;
 	private playwrightVersion?: string;
 	private warnedAboutVisibleWrapper = false;
@@ -179,10 +175,11 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			fixtureData.fixtureDependencies,
 			test.id,
 		);
-		const fallbackWorkerPreconditions =
-			!fixtureDependencies || !fixtureDependencies.workerStepInspectionAvailable
-				? this.observeFallbackWorkerPreconditions(test, result)
-				: undefined;
+		const preconditions = this.workerPreconditions.observe(
+			test,
+			result,
+			fixtureDependencies,
+		);
 		const config = getTestConfig(test);
 		const traceAttachment = result.attachments.find(
 			(attachment) =>
@@ -254,34 +251,19 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		attributes["playwright.test.status"] = result.status;
 		attributes["playwright.test.describes"] = describes;
 
-		const declaredFixtures =
-			fixtureDependencies?.declaredFixtures ??
-			fallbackFixturesFromBeforeHooks(result.steps ?? []);
-		if (declaredFixtures !== undefined) {
-			attributes[ATTR_TEST_FIXTURES] = declaredFixtures;
+		if (preconditions.declaredFixtures !== undefined) {
+			attributes[ATTR_TEST_FIXTURES] = preconditions.declaredFixtures;
 		}
-
-		const reusedWorkerFixtures =
-			fixtureDependencies && fixtureDependencies.workerStepInspectionAvailable
-				? fixtureDependencies.reusedWorkerFixtures
-				: (fallbackWorkerPreconditions?.reusedWorkerFixtures ?? []);
-		if (reusedWorkerFixtures.length > 0) {
-			attributes[ATTR_WORKER_REUSED_FIXTURES] = reusedWorkerFixtures;
+		if (preconditions.reusedWorkerFixtures.length > 0) {
+			attributes[ATTR_WORKER_REUSED_FIXTURES] =
+				preconditions.reusedWorkerFixtures;
 		}
-
-		const reusedBeforeAllHooks =
-			fixtureDependencies && fixtureDependencies.workerStepInspectionAvailable
-				? fixtureDependencies.reusedBeforeAllHooks
-				: (fallbackWorkerPreconditions?.reusedBeforeAllHooks ?? []);
-		if (reusedBeforeAllHooks.length > 0) {
-			attributes[ATTR_WORKER_REUSED_BEFORE_ALL] = reusedBeforeAllHooks;
+		if (preconditions.reusedBeforeAllHooks.length > 0) {
+			attributes[ATTR_WORKER_REUSED_BEFORE_ALL] =
+				preconditions.reusedBeforeAllHooks;
 		}
-
-		const workerTestIndex =
-			fixtureDependencies?.workerTestIndex ??
-			fallbackWorkerPreconditions?.workerTestIndex;
-		if (workerTestIndex !== undefined) {
-			attributes[ATTR_WORKER_TEST_INDEX] = workerTestIndex;
+		if (preconditions.workerTestIndex !== undefined) {
+			attributes[ATTR_WORKER_TEST_INDEX] = preconditions.workerTestIndex;
 		}
 
 		if (test.location) {
@@ -509,130 +491,6 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		} finally {
 			fsSync.rmSync(dir, { recursive: true, force: true });
 		}
-	}
-
-	/**
-	 * Graceful reporter-side fallback when fixture handoff is unavailable
-	 * (reporter-only mode) or the worker couldn't inspect Playwright's internal
-	 * step tree. Derives worker-scoped fixture and `beforeAll hook` reuse from
-	 * Playwright's public `TestResult.steps` per `workerIndex`.
-	 */
-	private observeFallbackWorkerPreconditions(
-		test: TestCase,
-		result: TestResult,
-	): FallbackWorkerObservation | undefined {
-		if (typeof result.workerIndex !== "number" || result.workerIndex < 0) {
-			return undefined;
-		}
-
-		let state = this.fallbackWorkerStates.get(result.workerIndex);
-		if (!state) {
-			state = {
-				testCount: 0,
-				initializedWorkerFixtures: [],
-				activeBeforeAllHooks: [],
-				previousSuitePath: undefined,
-			};
-			this.fallbackWorkerStates.set(result.workerIndex, state);
-		}
-
-		const suitePath = reporterSuitePathFor(test);
-		if (state.previousSuitePath) {
-			const sharedDepth = commonPrefixLength(
-				state.previousSuitePath,
-				suitePath,
-			);
-			state.activeBeforeAllHooks = state.activeBeforeAllHooks.filter(
-				(hook) =>
-					hook.suitePath.length <= sharedDepth &&
-					isSuitePathPrefix(hook.suitePath, suitePath),
-			);
-		}
-
-		const workerTestIndex = state.testCount;
-		state.testCount += 1;
-
-		const steps = result.steps ?? [];
-		const beforeHooks = steps.find(
-			(step) => step.category === "hook" && step.title === "Before Hooks",
-		);
-		const afterHooks = steps.find(
-			(step) => step.category === "hook" && step.title === "After Hooks",
-		);
-		const workerCleanup = steps.find(
-			(step) => step.category === "hook" && step.title === "Worker Cleanup",
-		);
-
-		const beforeAllSteps = (beforeHooks?.steps ?? []).filter(
-			(step) => step.category === "hook" && step.title === "beforeAll hook",
-		);
-		const beforeAllSet = new Set(beforeAllSteps);
-		const currentBeforeAllTitles = beforeAllSteps
-			.filter((step) => !step.error)
-			.map((step) => step.title);
-		const currentBeforeAllTitleSet = new Set(currentBeforeAllTitles);
-
-		const beforeFixtureCounts = collectReporterBeforeFixtureCounts(
-			beforeHooks,
-			beforeAllSet,
-		);
-		const setupInThisTest = new Set(
-			[...beforeFixtureCounts.keys()].map((key) =>
-				key.slice(0, key.indexOf("\0")),
-			),
-		);
-
-		// Any fixture that ran setup in this test wasn't reused from an earlier test.
-		const reusedWorkerFixtures = state.initializedWorkerFixtures.filter(
-			(name) => !setupInThisTest.has(name),
-		);
-		state.initializedWorkerFixtures = [...reusedWorkerFixtures];
-
-		const reusedBeforeAllHooks = dedupeStrings(
-			state.activeBeforeAllHooks
-				.filter(
-					(hook) =>
-						isSuitePathPrefix(hook.suitePath, suitePath) &&
-						!currentBeforeAllTitleSet.has(hook.title),
-				)
-				.map((hook) => hook.title),
-		);
-
-		const failed =
-			result.status !== "skipped" && result.status !== test.expectedStatus;
-		if (failed || workerCleanup) {
-			this.fallbackWorkerStates.delete(result.workerIndex);
-		} else {
-			const afterFixtureCounts = afterHooks
-				? countReporterFixtureSteps(afterHooks, { includeFailed: true })
-				: new Map<string, number>();
-			for (const [key, beforeCount] of beforeFixtureCounts) {
-				if (beforeCount > (afterFixtureCounts.get(key) ?? 0)) {
-					const name = key.slice(0, key.indexOf("\0"));
-					if (!state.initializedWorkerFixtures.includes(name)) {
-						state.initializedWorkerFixtures.push(name);
-					}
-				}
-			}
-			for (const title of currentBeforeAllTitles) {
-				const alreadyTracked = state.activeBeforeAllHooks.some(
-					(hook) =>
-						hook.title === title &&
-						hook.suitePath.length === suitePath.length &&
-						isSuitePathPrefix(hook.suitePath, suitePath),
-				);
-				if (!alreadyTracked) {
-					state.activeBeforeAllHooks.push({ title, suitePath });
-				}
-			}
-			state.previousSuitePath = suitePath;
-		}
-
-		return {
-			reusedWorkerFixtures,
-			reusedBeforeAllHooks,
-			workerTestIndex,
-		};
 	}
 
 	private async prepareTraceArtifact(
@@ -989,19 +847,6 @@ type FixtureData = {
 	screenshotsZip?: Buffer<ArrayBuffer>;
 };
 
-type FallbackWorkerState = {
-	testCount: number;
-	initializedWorkerFixtures: string[];
-	activeBeforeAllHooks: Array<{ title: string; suitePath: string[] }>;
-	previousSuitePath: string[] | undefined;
-};
-
-type FallbackWorkerObservation = {
-	reusedWorkerFixtures: string[];
-	reusedBeforeAllHooks: string[];
-	workerTestIndex: number;
-};
-
 /**
  * A file the fixture left, or undefined when it left none. Handoff files are
  * optional; an attachment's file is not, so a missing one is reported.
@@ -1281,119 +1126,6 @@ function parseFixtureDependencies(
 		);
 		return undefined;
 	}
-}
-
-function fallbackFixturesFromBeforeHooks(
-	steps: TestStep[],
-): string[] | undefined {
-	const beforeHooks = steps.find(
-		(step) => step.category === "hook" && step.title === "Before Hooks",
-	);
-	if (!beforeHooks) {
-		return undefined;
-	}
-	const names: string[] = [];
-	const walk = (step: TestStep) => {
-		for (const child of step.steps ?? []) {
-			const extracted = extractReporterFixtureStep(child, {
-				includeFailed: true,
-			});
-			if (extracted) {
-				names.push(extracted.name);
-			}
-			walk(child);
-		}
-	};
-	walk(beforeHooks);
-	const unique = dedupeStrings(names);
-	return unique.length > 0 ? unique : undefined;
-}
-
-function collectReporterBeforeFixtureCounts(
-	beforeHooks: TestStep | undefined,
-	beforeAllSet: Set<TestStep>,
-): Map<string, number> {
-	const counts = new Map<string, number>();
-	if (!beforeHooks) {
-		return counts;
-	}
-
-	for (const beforeAllStep of beforeAllSet) {
-		const occurrences = countReporterFixtureSteps(beforeAllStep, {
-			includeFailed: false,
-		});
-		for (const [key, count] of occurrences) {
-			if (count % 2 === 1) {
-				counts.set(key, (counts.get(key) ?? 0) + 1);
-			}
-		}
-	}
-
-	const walk = (step: TestStep) => {
-		for (const child of step.steps ?? []) {
-			if (beforeAllSet.has(child)) {
-				continue;
-			}
-			const extracted = extractReporterFixtureStep(child, {
-				includeFailed: false,
-			});
-			if (extracted) {
-				const key = `${extracted.name}\0${extracted.locationKey}`;
-				counts.set(key, (counts.get(key) ?? 0) + 1);
-			}
-			walk(child);
-		}
-	};
-	walk(beforeHooks);
-	return counts;
-}
-
-function countReporterFixtureSteps(
-	root: TestStep,
-	options: { includeFailed: boolean },
-): Map<string, number> {
-	const counts = new Map<string, number>();
-	const walk = (step: TestStep) => {
-		for (const child of step.steps ?? []) {
-			const extracted = extractReporterFixtureStep(child, options);
-			if (extracted) {
-				const key = `${extracted.name}\0${extracted.locationKey}`;
-				counts.set(key, (counts.get(key) ?? 0) + 1);
-			}
-			walk(child);
-		}
-	};
-	walk(root);
-	return counts;
-}
-
-function extractReporterFixtureStep(
-	step: TestStep,
-	options: { includeFailed: boolean },
-): { name: string; locationKey: string } | undefined {
-	if (step.category !== "fixture") {
-		return undefined;
-	}
-	if (!options.includeFailed && step.error) {
-		return undefined;
-	}
-	if (step.location?.file && isInternalFixtureFile(step.location.file)) {
-		return undefined;
-	}
-	const name = extractFixtureNameFromStepTitle(step.title);
-	if (!name || isInternalFixtureName(name)) {
-		return undefined;
-	}
-	const locationKey = step.location?.file
-		? `${step.location.file}:${step.location.line}:${step.location.column}`
-		: "";
-	return { name, locationKey };
-}
-
-function reporterSuitePathFor(test: TestCase): string[] {
-	const titlePath = test.titlePath();
-	const describes = titlePath.length > 4 ? titlePath.slice(3, -1) : [];
-	return [test.location?.file ?? titlePath[2] ?? "", ...describes];
 }
 
 /**
