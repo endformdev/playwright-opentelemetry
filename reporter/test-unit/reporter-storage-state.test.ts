@@ -405,6 +405,102 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 		);
 	});
 
+	it("prevents context.newPage() from stealing a subsequent browser.newPage({ storageState }) record", async () => {
+		const handoff: StorageStateHandoff = {
+			contexts: [
+				{
+					kind: "page",
+					storageState: { kind: "path", path: ".auth/admin.json" },
+					frames: [{ file: SPEC_FILE, line: 5, column: 22 }],
+					startTimeMs: T0 + 130,
+					endTimeMs: T0 + 150,
+					failed: false,
+				},
+			],
+		};
+
+		await runReporterTest({
+			test: { title: "context.newPage before browser.newPage" },
+			result: {
+				steps: [
+					// Line 4: context.newPage() ran BEFORE line 5's browser.newPage() started.
+					createPageStep(4, { startTime: new Date(T0 + 100), duration: 20 }),
+					createPageStep(5, { startTime: new Date(T0 + 131), duration: 19 }),
+				],
+				attachments: [retainedTraceAttachment(), handoffAttachment(handoff)],
+			},
+		});
+
+		const steps = stepSpansOf(vi.mocked(sendSpans).mock.calls[0][0]);
+		expect(steps[0].attributes).not.toHaveProperty(ATTR_CONTEXT_STORAGE_STATE);
+		expect(steps[1].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
+			".auth/admin.json",
+		);
+	});
+
+	it("omits attributes rather than guessing when concurrent calls with different storageState tie on timing", async () => {
+		const handoff: StorageStateHandoff = {
+			contexts: [
+				{
+					kind: "context",
+					storageState: { kind: "path", path: ".auth/a.json" },
+					frames: [{ file: SPEC_FILE, line: 10, column: 22 }],
+					startTimeMs: T0 + 100,
+					endTimeMs: T0 + 102,
+					failed: false,
+				},
+				{
+					kind: "context",
+					storageState: { kind: "empty" },
+					frames: [{ file: SPEC_FILE, line: 10, column: 22 }],
+					startTimeMs: T0 + 100,
+					endTimeMs: T0 + 102,
+					failed: false,
+				},
+				// Concurrent pair with identical storageState can still be attributed safely:
+				{
+					kind: "context",
+					storageState: { kind: "path", path: ".auth/same.json" },
+					frames: [{ file: SPEC_FILE, line: 20, column: 22 }],
+					startTimeMs: T0 + 200,
+					endTimeMs: T0 + 202,
+					failed: false,
+				},
+				{
+					kind: "context",
+					storageState: { kind: "path", path: ".auth/same.json" },
+					frames: [{ file: SPEC_FILE, line: 20, column: 22 }],
+					startTimeMs: T0 + 200,
+					endTimeMs: T0 + 202,
+					failed: false,
+				},
+			],
+		};
+
+		await runReporterTest({
+			test: { title: "ambiguous concurrent timing tie" },
+			result: {
+				steps: [
+					createContextStep(10, { startTime: new Date(T0 + 100), duration: 2 }),
+					createContextStep(10, { startTime: new Date(T0 + 100), duration: 2 }),
+					createContextStep(20, { startTime: new Date(T0 + 200), duration: 2 }),
+					createContextStep(20, { startTime: new Date(T0 + 200), duration: 2 }),
+				],
+				attachments: [retainedTraceAttachment(), handoffAttachment(handoff)],
+			},
+		});
+
+		const steps = stepSpansOf(vi.mocked(sendSpans).mock.calls[0][0]);
+		expect(steps[0].attributes).not.toHaveProperty(ATTR_CONTEXT_STORAGE_STATE);
+		expect(steps[1].attributes).not.toHaveProperty(ATTR_CONTEXT_STORAGE_STATE);
+		expect(steps[2].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
+			".auth/same.json",
+		);
+		expect(steps[3].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
+			".auth/same.json",
+		);
+	});
+
 	it("reads storageState handoff from the attempt's handoff directory", async () => {
 		const outputDir = temporaryOutputDir();
 		const dir = fixtureHandoffDir(outputDir, "file-0-test-0", 0);

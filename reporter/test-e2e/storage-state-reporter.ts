@@ -58,12 +58,16 @@ interface ExpectedStorageStateAttrs {
 interface ExpectedTestTrace {
 	specFile: string;
 	testSpan: ExpectedStorageStateAttrs;
-	/** Expected attributes for each `Create context` step (matched by order unless `unorderedCreateContext` is true). */
-	createContextSteps: ExpectedStorageStateAttrs[];
+	/** Expected attributes for each `Create context` step (when asserted). */
+	createContextSteps?: ExpectedStorageStateAttrs[];
 	/** Expected attributes for each `Create page` step in trace order (when asserted). */
 	createPageSteps?: ExpectedStorageStateAttrs[];
-	/** Allow concurrent `Create context` steps to appear in any RPC order. */
-	unorderedCreateContext?: boolean;
+	/**
+	 * Verifies ground-truth parent `test.step` assertions: any `Create context`
+	 * step under a matching parent prefix must either equal the expected state
+	 * or omit it (never swap labels).
+	 */
+	groundTruthParentStates?: Record<string, string>;
 	/** Expected spec file for custom `Create context` steps outside hooks. */
 	customStepFile?: string;
 }
@@ -118,16 +122,14 @@ const EXPECTATIONS: Record<string, ExpectedTestTrace> = {
 		{
 			specFile: "storage-state.spec.ts",
 			testSpan: {},
-			unorderedCreateContext: true,
-			createContextSteps: [
-				{ state: "fixtures/override-auth.json", failed: false },
-				{ state: "empty", failed: false },
-				{ state: "fixtures/override-auth.json", failed: false },
-				{ state: "empty", failed: false },
-				{ state: "fixtures/override-auth.json", failed: false },
-				{ state: "inline", cookieCount: 1, failed: true },
-			],
-			createPageSteps: [{ state: "fixtures/override-auth.json" }, {}],
+			// `regularPage = await helperContext.newPage()` runs right BEFORE
+			// `ownedPage = await browser.newPage({ storageState })` and must NOT
+			// steal its storageState attribute.
+			createPageSteps: [{}, { state: "fixtures/override-auth.json" }],
+			groundTruthParentStates: {
+				"ground-truth-file-": "fixtures/override-auth.json",
+				"ground-truth-empty-": "empty",
+			},
 			customStepFile: "storage-state.spec.ts",
 		},
 	"inherits project-level storageState": {
@@ -270,34 +272,84 @@ export default class StorageStateReporter implements Reporter {
 		);
 
 		const createContextSteps = apiSteps(spans, "Create context");
-		if (createContextSteps.length !== expected.createContextSteps.length) {
-			this.problems.push(
-				`${title}: expected ${expected.createContextSteps.length} Create context steps, found ${createContextSteps.length}`,
-			);
-			return;
-		}
-
-		if (expected.unorderedCreateContext) {
-			const actualSummaries = createContextSteps
-				.map((span) => summarizeStep(span))
-				.sort();
-			const expectedSummaries = expected.createContextSteps
-				.map((item) => summarizeExpected(item))
-				.sort();
-			if (
-				JSON.stringify(actualSummaries) !== JSON.stringify(expectedSummaries)
-			) {
+		if (expected.createContextSteps) {
+			if (createContextSteps.length !== expected.createContextSteps.length) {
 				this.problems.push(
-					`${title}: Create context multiset mismatch:\n  expected: ${JSON.stringify(expectedSummaries)}\n  actual:   ${JSON.stringify(actualSummaries)}`,
+					`${title}: expected ${expected.createContextSteps.length} Create context steps, found ${createContextSteps.length}`,
 				);
+				return;
 			}
-		} else {
 			for (let i = 0; i < createContextSteps.length; i++) {
 				const attrs = attributesOf(createContextSteps[i]);
 				this.checkAttrs(
 					`${title} [Create context #${i + 1}]`,
 					attrs,
 					expected.createContextSteps[i],
+				);
+			}
+		}
+
+		if (expected.groundTruthParentStates) {
+			const failedInline = createContextSteps.find(
+				(span) => span.status?.code === 2,
+			);
+			if (!failedInline) {
+				this.problems.push(`${title}: expected a failed Create context step`);
+			} else {
+				this.checkAttrs(
+					`${title} [failed inline Create context]`,
+					attributesOf(failedInline),
+					{ state: "inline", cookieCount: 1 },
+				);
+			}
+
+			// First two sequential Create context steps are helper-without-await
+			// and continuation-line calls: both must match deterministically.
+			const sequentialSteps = createContextSteps.filter((span) => {
+				const name = String(attributesOf(span)["test.step.name"] ?? "");
+				return !name.includes("ground-truth-");
+			});
+			if (sequentialSteps.length < 2) {
+				this.problems.push(
+					`${title}: expected at least 2 sequential Create context steps`,
+				);
+			} else {
+				this.checkAttrs(
+					`${title} [helper-without-await]`,
+					attributesOf(sequentialSteps[0]),
+					{ state: "fixtures/override-auth.json" },
+				);
+				this.checkAttrs(
+					`${title} [continuation-line]`,
+					attributesOf(sequentialSteps[1]),
+					{ state: "empty" },
+				);
+			}
+
+			// Every concurrent ground-truth Create context step must NEVER carry
+			// the opposite label (either exact match or safely omitted on a tie).
+			let groundTruthChecked = 0;
+			for (const span of createContextSteps) {
+				const attrs = attributesOf(span);
+				const stepName = String(attrs["test.step.name"] ?? "");
+				for (const [prefix, expectedState] of Object.entries(
+					expected.groundTruthParentStates,
+				)) {
+					if (!stepName.startsWith(prefix)) {
+						continue;
+					}
+					groundTruthChecked++;
+					const actualState = attrs[ATTR_STORAGE_STATE];
+					if (actualState !== undefined && actualState !== expectedState) {
+						this.problems.push(
+							`${title} [${stepName}]: swapped label! expected ${expectedState} or omitted, got ${String(actualState)}`,
+						);
+					}
+				}
+			}
+			if (groundTruthChecked !== 4) {
+				this.problems.push(
+					`${title}: expected 4 ground-truth Create context steps, found ${groundTruthChecked}`,
 				);
 			}
 		}
@@ -384,25 +436,6 @@ function apiSteps(spans: OtlpSpan[], title: string): OtlpSpan[] {
 			attrs["test.step.category"] === "pw:api" &&
 			attrs["test.step.title"] === title
 		);
-	});
-}
-
-function summarizeStep(span: OtlpSpan): string {
-	const attrs = attributesOf(span);
-	return JSON.stringify({
-		state: attrs[ATTR_STORAGE_STATE],
-		cookieCount: attrs[ATTR_COOKIE_COUNT],
-		origins: attrs[ATTR_ORIGINS],
-		failed: span.status?.code === 2,
-	});
-}
-
-function summarizeExpected(expected: ExpectedStorageStateAttrs): string {
-	return JSON.stringify({
-		state: expected.state,
-		cookieCount: expected.cookieCount,
-		origins: expected.origins,
-		failed: expected.failed ?? false,
 	});
 }
 

@@ -177,17 +177,39 @@ test("browser.newPage, helpers, continuation line, and concurrent Promise.all st
 	expect(fileResult.status).toBe("fulfilled");
 	expect(failedInlineResult.status).toBe("rejected");
 
+	const regularPage = await helperContext.newPage();
 	const ownedPage = await browser.newPage({
 		storageState: "./test-e2e/fixtures/override-auth.json",
 	});
-	const regularPage = await helperContext.newPage();
+
+	// Ground-truth parent steps verify concurrent helper calls never swap labels
+	// (each attributed step must match its parent step, or omit on a timing tie).
+	const concurrentContexts = await Promise.all([
+		test.step("ground-truth-file-1", () =>
+			createContextInAsyncHelper(
+				browser,
+				"./test-e2e/fixtures/override-auth.json",
+			)),
+		test.step("ground-truth-empty-1", () =>
+			createContextInAsyncHelper(browser, { cookies: [], origins: [] })),
+		test.step("ground-truth-file-2", () =>
+			createContextInAsyncHelper(
+				browser,
+				"./test-e2e/fixtures/override-auth.json",
+			)),
+		test.step("ground-truth-empty-2", () =>
+			createContextInAsyncHelper(browser, { cookies: [], origins: [] })),
+	]);
 
 	try {
 		await ownedPage.setContent("<h1>Owned Page</h1>");
 		await expect(ownedPage.getByRole("heading")).toHaveText("Owned Page");
 	} finally {
-		await regularPage.close();
+		for (const ctx of concurrentContexts) {
+			await ctx.close();
+		}
 		await ownedPage.close();
+		await regularPage.close();
 		if (fileResult.status === "fulfilled") {
 			await fileResult.value.close();
 		}

@@ -4,9 +4,16 @@ import type {
 	BrowserContextCallKind,
 	BrowserContextLocation,
 	CapturedBrowserContextStorageState,
+	SanitizedStorageState,
 } from "../shared/storage-state";
 
-const TIME_SLOP_MS = 50;
+// Both wrapper timestamps and Playwright's step timestamps use the worker's
+// `Date.now()`, and the wrapper call always encloses the Playwright step. A
+// small tolerance absorbs millisecond rounding in `step.duration`.
+const ENCLOSURE_TOLERANCE_MS = 2;
+// Two concurrent calls whose settlement timestamps are within this window of
+// the step's end time cannot be reliably distinguished by timing alone.
+const TIE_TOLERANCE_MS = 2;
 // Max line distance between an `await Promise.all([` / `await browser` line and
 // a nested `.newContext(` / `.newPage(` call inside the same expression.
 const MAX_MULTILINE_EXPR_OFFSET = 20;
@@ -74,15 +81,17 @@ export class StorageStateMatcher {
 			if (entry.failed !== undefined && entry.failed !== stepFailed) {
 				return false;
 			}
+			// The wrapper call must enclose the Playwright step: it begins
+			// before the step starts and settles after the step ends.
 			if (
 				entry.startTimeMs !== undefined &&
-				entry.startTimeMs > stepEndMs + TIME_SLOP_MS
+				entry.startTimeMs > stepStartMs + ENCLOSURE_TOLERANCE_MS
 			) {
 				return false;
 			}
 			if (
 				entry.endTimeMs !== undefined &&
-				entry.endTimeMs < stepStartMs - TIME_SLOP_MS
+				entry.endTimeMs < stepEndMs - ENCLOSURE_TOLERANCE_MS
 			) {
 				return false;
 			}
@@ -105,9 +114,12 @@ export class StorageStateMatcher {
 
 		// When multiple concurrent calls share a location (for example inside
 		// `Promise.all([helper(browser, file), helper(browser, inline)])`),
-		// pair by closest settlement timestamp to avoid swapping calls whose
-		// RPCs started out of synchronous call order.
-		const match = pickClosestByTiming(candidates, stepStartMs, stepEndMs);
+		// pair by closest settlement timestamp, and omit rather than guess when
+		// candidates with different `storageState` values tie within tolerance.
+		const match = pickUnambiguousMatch(candidates, stepEndMs);
+		if (!match) {
+			return undefined;
+		}
 		const index = this.unclaimed.indexOf(match);
 		if (index !== -1) {
 			this.unclaimed.splice(index, 1);
@@ -180,51 +192,73 @@ function firstFrameInFile(
 	return frames?.find((frame) => frame.file === file);
 }
 
-function pickClosestByTiming(
+function pickUnambiguousMatch(
 	candidates: CapturedBrowserContextStorageState[],
-	stepStartMs: number,
 	stepEndMs: number,
-): CapturedBrowserContextStorageState {
+): CapturedBrowserContextStorageState | undefined {
 	if (candidates.length === 1) {
 		return candidates[0];
 	}
 
-	let best = candidates[0];
-	let bestEndDiff = endDiff(best, stepEndMs);
-	let bestStartDiff = startDiff(best, stepStartMs);
+	const scored = candidates.map((entry) => ({
+		entry,
+		endDiff:
+			entry.endTimeMs === undefined
+				? Number.POSITIVE_INFINITY
+				: Math.abs(entry.endTimeMs - stepEndMs),
+	}));
+	scored.sort((a, b) => a.endDiff - b.endDiff);
 
-	for (let i = 1; i < candidates.length; i++) {
-		const candidate = candidates[i];
-		const candidateEndDiff = endDiff(candidate, stepEndMs);
-		const candidateStartDiff = startDiff(candidate, stepStartMs);
-		if (
-			candidateEndDiff < bestEndDiff ||
-			(candidateEndDiff === bestEndDiff && candidateStartDiff < bestStartDiff)
-		) {
-			best = candidate;
-			bestEndDiff = candidateEndDiff;
-			bestStartDiff = candidateStartDiff;
-		}
+	const best = scored[0];
+	// Without timestamps (for example synthetic entries in tests), preserve
+	// sequential order only when all candidates agree or when they carry no
+	// timestamps at all.
+	if (!Number.isFinite(best.endDiff)) {
+		return candidates[0];
 	}
-	return best;
+
+	const nearTies = scored.filter(
+		(item) => item.endDiff <= best.endDiff + TIE_TOLERANCE_MS,
+	);
+	if (
+		nearTies.some(
+			(item) =>
+				!sameSanitizedStorageState(
+					item.entry.storageState,
+					best.entry.storageState,
+				),
+		)
+	) {
+		return undefined;
+	}
+
+	return best.entry;
 }
 
-function endDiff(
-	entry: CapturedBrowserContextStorageState,
-	stepEndMs: number,
-): number {
-	return entry.endTimeMs === undefined
-		? Number.POSITIVE_INFINITY
-		: Math.abs(entry.endTimeMs - stepEndMs);
-}
-
-function startDiff(
-	entry: CapturedBrowserContextStorageState,
-	stepStartMs: number,
-): number {
-	return entry.startTimeMs === undefined
-		? Number.POSITIVE_INFINITY
-		: Math.abs(entry.startTimeMs - stepStartMs);
+function sameSanitizedStorageState(
+	a: SanitizedStorageState | undefined,
+	b: SanitizedStorageState | undefined,
+): boolean {
+	if (a === b) {
+		return true;
+	}
+	if (!a || !b || a.kind !== b.kind) {
+		return false;
+	}
+	if (a.kind === "empty" && b.kind === "empty") {
+		return true;
+	}
+	if (a.kind === "path" && b.kind === "path") {
+		return a.path === b.path;
+	}
+	if (a.kind === "inline" && b.kind === "inline") {
+		return (
+			a.cookieCount === b.cookieCount &&
+			a.origins.length === b.origins.length &&
+			a.origins.every((origin, index) => origin === b.origins[index])
+		);
+	}
+	return false;
 }
 
 function withForwardSlashes(file: string): string {

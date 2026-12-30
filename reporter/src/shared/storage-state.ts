@@ -75,8 +75,8 @@ const WINDOWS_ABSOLUTE_PATH = /^(?:[a-zA-Z]:[/\\]|\\\\)/;
 // Matches any URL scheme (e.g. `file:`, `https:`, `data:`) while excluding a
 // single-letter Windows drive prefix like `C:\...` or `C:/...`.
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]+:/;
-// Reject control characters, JSON/object delimiters, quotes, and URL query/auth chars.
-const UNSAFE_PATH_CHAR_PATTERN = /[\u0000-\u001f\u007f{}"'?#@]/;
+// Reject control characters, JSON/object delimiters, double quotes, and URL query/fragment chars.
+const UNSAFE_PATH_CHAR_PATTERN = /[\u0000-\u001f\u007f{}"?#]/;
 
 /**
  * Converts a Playwright `storageState` option (file path or inline object)
@@ -422,7 +422,8 @@ function safeBasename(rawPath: string): string | undefined {
 		base === "." ||
 		base === ".." ||
 		/^[a-zA-Z]:$/.test(base) ||
-		UNSAFE_PATH_CHAR_PATTERN.test(base)
+		UNSAFE_PATH_CHAR_PATTERN.test(base) ||
+		URL_SCHEME_PATTERN.test(base)
 	) {
 		return undefined;
 	}

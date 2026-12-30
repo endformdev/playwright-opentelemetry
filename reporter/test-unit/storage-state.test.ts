@@ -100,6 +100,30 @@ describe("storageState sanitization", () => {
 		});
 		expect(
 			sanitizeStorageState(
+				"/var/lib/jenkins/workspace/job@2/e2e/.auth/a.json",
+				"/var/lib/jenkins/workspace/job@2/e2e",
+			),
+		).toEqual({
+			kind: "path",
+			path: ".auth/a.json",
+		});
+		expect(
+			sanitizeStorageState(
+				"/Users/o'brien/repo/e2e/.auth/owner.json",
+				"/Users/o'brien/repo/e2e",
+			),
+		).toEqual({
+			kind: "path",
+			path: ".auth/owner.json",
+		});
+		expect(
+			sanitizeStorageState(".auth/admin@example.com.json", rootDir),
+		).toEqual({
+			kind: "path",
+			path: ".auth/admin@example.com.json",
+		});
+		expect(
+			sanitizeStorageState(
 				"/Users/alice/repo/test-e2e/nested/../.auth/admin.json",
 				rootDir,
 			),
@@ -121,6 +145,7 @@ describe("storageState sanitization", () => {
 	it("reduces absolute paths outside rootDir to safe basenames without leaking host paths", () => {
 		const outsidePaths = [
 			"/Users/alice/secrets/company/owner.json",
+			"/Users/o'brien/secrets/company/owner.json",
 			"\\Users\\alice\\secrets\\company\\owner.json",
 			"/Users/alice/repo/test-e2e-other/.auth/owner.json",
 			"/tmp/playwright-auth-xyz/owner.json",
