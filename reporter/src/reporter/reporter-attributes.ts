@@ -13,3 +13,8 @@ export const ATTR_TEST_STEP_SUBTITLE = "test.step.subtitle" as const;
 export const ATTR_TEST_STEP_PARAM_PREFIX = "test.step.param." as const;
 export const ATTR_TEST_STEP_CATEGORY = "test.step.category" as const;
 export const ATTR_TEST_PHASE = "playwright.test.phase" as const;
+export {
+	ATTR_CONTEXT_STORAGE_STATE,
+	ATTR_CONTEXT_STORAGE_STATE_COOKIE_COUNT,
+	ATTR_CONTEXT_STORAGE_STATE_ORIGINS,
+} from "../shared/storage-state";

@@ -47,8 +47,18 @@ import {
 	fixtureHandoffDir,
 	fixtureHandoffRoot,
 	SCREENSHOTS_HANDOFF_FILE,
+	STORAGE_STATE_HANDOFF_FILE,
 	TRACE_CONTEXT_HANDOFF_FILE,
 } from "../shared/fixture-handoff";
+import {
+	getProjectRawStorageState,
+	parseStorageStateHandoff,
+	type SanitizedStorageState,
+	sanitizeStorageState,
+	STORAGE_STATE_ATTACHMENT_NAME,
+	storageStateAttributes,
+	type StorageStateHandoff,
+} from "../shared/storage-state";
 import { supportsScreencastScreenshots } from "../shared/screencast-screenshots";
 import {
 	createScreenshotsZip,
@@ -80,6 +90,11 @@ import {
 	apiRequestStepCall,
 	isApiRequestWrapperFile,
 } from "./api-request-matcher";
+import {
+	isBrowserContextWrapperFile,
+	isCreateContextStep,
+	StorageStateMatcher,
+} from "./storage-state-matcher";
 import { extractScreenshotsFromPlaywrightTrace } from "./legacy/trace-zip-screenshots";
 import { sendSpans } from "./sender";
 import { createTraceZipBlob, writeTraceZip } from "./trace-zip-builder";
@@ -132,6 +147,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 	private rootDir?: string;
 	private playwrightVersion?: string;
 	private warnedAboutVisibleWrapper = false;
+	private warnedAboutVisibleContextWrapper = false;
 	private debug = false;
 
 	constructor() {}
@@ -236,6 +252,18 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			attributes[ATTR_CODE_COLUMN_NUMBER] = column;
 		}
 
+		const storageStateHandoff = parseStorageState(
+			fixtureData.storageState,
+			testId,
+		);
+		const defaultStorageState = storageStateHandoff?.hasDefaultStorageState
+			? storageStateHandoff.defaultStorageState
+			: sanitizeStorageState(
+					getProjectRawStorageState(test.parent.project()),
+					this.rootDir,
+				);
+		Object.assign(attributes, storageStateAttributes(defaultStorageState));
+
 		// Process test steps recursively first to collect all child spans.
 		// Every step in the finished tree is its own step: identical steps that
 		// start in the same millisecond, like back-to-back assertions, are not
@@ -243,6 +271,10 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		const stepSpans: Span[] = [];
 		const apiRequests = new ApiRequestMatcher(
 			parseApiRequests(fixtureData.apiRequests, testId),
+			this.rootDir,
+		);
+		const storageStates = new StorageStateMatcher(
+			storageStateHandoff?.contexts ?? [],
 			this.rootDir,
 		);
 		for (const step of result.steps ?? []) {
@@ -253,6 +285,8 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				[],
 				stepSpans,
 				apiRequests,
+				storageStates,
+				defaultStorageState,
 			);
 		}
 		// Calls no step reported still happened: keep them, under the test.
@@ -265,6 +299,15 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			this.warnedAboutVisibleWrapper = true;
 			console.warn(
 				`Playwright ${this.playwrightVersion ?? ""} reports playwright-opentelemetry's request wrapper as the location of request steps. Traces still have the right locations, but Playwright's own reports don't. Please report this to playwright-opentelemetry.`,
+			);
+		}
+		if (
+			storageStates.wrapperWasVisible &&
+			!this.warnedAboutVisibleContextWrapper
+		) {
+			this.warnedAboutVisibleContextWrapper = true;
+			console.warn(
+				`Playwright ${this.playwrightVersion ?? ""} reports playwright-opentelemetry's context wrapper as the location of Create context steps. Traces still have the right locations, but Playwright's own reports don't. Please report this to playwright-opentelemetry.`,
 			);
 		}
 
@@ -420,6 +463,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			traceContext: attachment(TRACE_CONTEXT_ATTACHMENT_NAME)?.body,
 			fixtureSpans: attachment(FIXTURE_SPANS_ATTACHMENT_NAME)?.body,
 			apiRequests: attachment(API_REQUESTS_ATTACHMENT_NAME)?.body,
+			storageState: attachment(STORAGE_STATE_ATTACHMENT_NAME)?.body,
 			screenshotsZip: screenshotsAttachmentPath
 				? readFixtureFile(screenshotsAttachmentPath, { required: true })
 				: undefined,
@@ -442,6 +486,9 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				apiRequests:
 					attached.apiRequests ??
 					readFixtureFile(path.join(dir, API_REQUESTS_HANDOFF_FILE)),
+				storageState:
+					attached.storageState ??
+					readFixtureFile(path.join(dir, STORAGE_STATE_HANDOFF_FILE)),
 				screenshotsZip:
 					attached.screenshotsZip ??
 					readFixtureFile(path.join(dir, SCREENSHOTS_HANDOFF_FILE)),
@@ -502,7 +549,10 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		parentTitlePath: string[],
 		stepSpans: Span[],
 		apiRequests: ApiRequestMatcher,
+		storageStates: StorageStateMatcher,
+		defaultStorageState: SanitizedStorageState | undefined,
 		inheritedPhase?: "before" | "after",
+		inheritedInDefaultContextFixture = false,
 	) {
 		// Playwright groups hook and fixture work into these lifecycle steps.
 		// Use the category as well as the title to avoid classifying user steps.
@@ -528,11 +578,18 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 					parentTitlePath,
 					stepSpans,
 					apiRequests,
+					storageStates,
+					defaultStorageState,
 					phase,
+					inheritedInDefaultContextFixture,
 				);
 			}
 			return;
 		}
+
+		const inDefaultContextFixture =
+			inheritedInDefaultContextFixture ||
+			(phase === "before" && isDefaultContextFixtureStep(step));
 
 		// Build the full title path for this step
 		const currentTitlePath = [...parentTitlePath, step.title];
@@ -567,6 +624,10 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		const apiRequest = apiRequestCall
 			? apiRequests.take(step, apiRequestCall)
 			: undefined;
+		const createContextStep = isCreateContextStep(step);
+		const contextStorageState = createContextStep
+			? storageStates.take(step)
+			: undefined;
 
 		if (isApiRequestWrapperFile(step.location?.file)) {
 			// Playwright didn't see past the fixture's wrapper. The fixture
@@ -576,11 +637,27 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				attributes[ATTR_CODE_LINE_NUMBER] = apiRequest.location.line;
 				attributes[ATTR_CODE_COLUMN_NUMBER] = apiRequest.location.column;
 			}
+		} else if (isBrowserContextWrapperFile(step.location?.file)) {
+			if (contextStorageState?.location) {
+				attributes[ATTR_CODE_FILE_PATH] = contextStorageState.location.file;
+				attributes[ATTR_CODE_LINE_NUMBER] = contextStorageState.location.line;
+				attributes[ATTR_CODE_COLUMN_NUMBER] =
+					contextStorageState.location.column;
+			}
 		} else if (step.location) {
 			const { file, line, column } = step.location;
 			attributes[ATTR_CODE_FILE_PATH] = this.relativeFile(file);
 			attributes[ATTR_CODE_LINE_NUMBER] = line;
 			attributes[ATTR_CODE_COLUMN_NUMBER] = column;
+		}
+
+		if (createContextStep) {
+			const resolvedStorageState = contextStorageState
+				? contextStorageState.storageState
+				: inDefaultContextFixture
+					? defaultStorageState
+					: undefined;
+			Object.assign(attributes, storageStateAttributes(resolvedStorageState));
 		}
 
 		const httpAttributes = apiRequest
@@ -619,7 +696,10 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				currentTitlePath,
 				stepSpans,
 				apiRequests,
+				storageStates,
+				defaultStorageState,
 				phase,
+				inDefaultContextFixture,
 			);
 		}
 	}
@@ -801,6 +881,7 @@ type FixtureData = {
 	traceContext?: Buffer;
 	fixtureSpans?: Buffer;
 	apiRequests?: Buffer;
+	storageState?: Buffer;
 	screenshotsZip?: Buffer<ArrayBuffer>;
 };
 
@@ -966,6 +1047,15 @@ function isInternalFixtureStep(step: TestStep): boolean {
 	return isInternalFixtureFile(step.location.file);
 }
 
+function isDefaultContextFixtureStep(step: TestStep): boolean {
+	if (step.category !== "fixture") {
+		return false;
+	}
+	return (
+		step.title === 'Fixture "context"' || step.title === "fixture: context"
+	);
+}
+
 /**
  * Earlier fixtures wrapped `request` in a Proxy, which made the fixture the
  * location of each call's step, and recorded the calls as spans of their own.
@@ -1068,6 +1158,23 @@ function parseApiRequests(
 	}
 }
 
+function parseStorageState(
+	body: Buffer | undefined,
+	testId: string,
+): StorageStateHandoff | undefined {
+	if (!body) {
+		return undefined;
+	}
+	try {
+		return parseStorageStateHandoff(body.toString("utf-8"));
+	} catch (error) {
+		console.warn(
+			`Ignoring invalid ${STORAGE_STATE_ATTACHMENT_NAME} for test ${testId}: ${errorMessage(error)}`,
+		);
+		return undefined;
+	}
+}
+
 /**
  * A param as a span attribute, which holds primitives and string arrays.
  * Any other value, `null` included, is written as JSON with the keys of each
@@ -1122,6 +1229,7 @@ const INTERNAL_FIXTURE_FILE_PATTERNS = [
 	/(?:^|\/)playwright-opentelemetry\/dist\/fixture\/index\.(?:mjs|cjs|js)$/,
 	/(?:^|\/)playwright-opentelemetry\/(?:reporter\/)?src\/fixture\/playwright-opentelemetry-fixture\.ts$/,
 	/(?:^|\/)playwright-opentelemetry\/(?:reporter\/)?src\/fixture\/api-request-capture\.ts$/,
+	/(?:^|\/)playwright-opentelemetry\/(?:reporter\/)?src\/fixture\/storage-state-capture\.ts$/,
 ] as const;
 
 function isSpanAttributes(value: unknown): value is Span["attributes"] {
