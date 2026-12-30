@@ -73,10 +73,8 @@ export interface NetworkRequestTraceContext {
 export interface TestTraceContext extends PlaywrightOtelTraceContextAttachment {
 	spans: FixtureSpan[];
 	requestContexts: WeakMap<object, NetworkRequestTraceContext>;
-	/** Playwright's `rootDir` for making captured call sites relative. */
-	rootDir?: string;
 	/** Node `globalThis.fetch` calls captured during this test attempt. */
-	testFetches?: CapturedTestFetch[];
+	testFetches: CapturedTestFetch[];
 	addSpan(span: FixtureSpan): void;
 }
 
@@ -87,8 +85,7 @@ export interface TestTraceContext extends PlaywrightOtelTraceContextAttachment {
  * them to the reporter.
  */
 export async function createTestTraceContext(
-	testInfo: FixtureHandoffTestInfo &
-		Pick<TestInfo, "attach"> & { config?: { rootDir?: string } },
+	testInfo: FixtureHandoffTestInfo & Pick<TestInfo, "attach">,
 	config: Pick<ResolvedPlaywrightOpentelemetryConfig, "attachFixtureData">,
 ): Promise<TestTraceContext> {
 	const seeded = await readSeededTraceContext(testInfo);
@@ -107,7 +104,6 @@ export async function createTestTraceContext(
 		...ids,
 		spans: [],
 		requestContexts: new WeakMap<object, NetworkRequestTraceContext>(),
-		rootDir: testInfo.config?.rootDir,
 		testFetches: [],
 		addSpan(span) {
 			this.spans.push(span);

@@ -644,8 +644,8 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		if (isEnclosingStepCategory(step.category)) {
 			enclosingSteps.push({
 				spanId: stepSpan.spanId,
-				category: step.category,
-				title: step.title,
+				parentSpanId:
+					parentSpanId === stepSpan.spanId ? undefined : parentSpanId,
 				phase,
 				startMs: stepSpan.startTime.getTime(),
 				endMs: stepSpan.endTime.getTime(),

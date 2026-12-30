@@ -14,6 +14,7 @@ import {
 	shouldRetainPlaywrightTrace,
 } from "../shared/playwright-trace";
 import {
+	ABANDONED_TEST_FETCH_MESSAGE,
 	type CapturedTestFetch,
 	RECORDED_TEST_FETCH_RESPONSE_HEADERS,
 	TEST_FETCHES_ATTACHMENT_NAME,
@@ -30,17 +31,20 @@ import { getWorkerTraceState } from "./worker-trace-state";
 type FetchInput = Parameters<typeof fetch>[0];
 type FetchInit = Parameters<typeof fetch>[1];
 
-const STACK_FRAME_LOCATION =
-	/^\s*at (?:async )?(?:.*? \()?(.+?):(\d+):(\d+)\)?$/;
+// V8 formats frames either as `at [async ]<name> (<file>:<line>:<col>)` or as
+// `at [async ]<file>:<line>:<col>`. Matching them separately avoids splitting
+// anonymous paths that themselves contain ` (` (e.g. `dir (copy)/test.spec.ts`).
+const STACK_FRAME_WITH_PARENS = /^\s*at (?:async )?.+? \((.+?):(\d+):(\d+)\)$/;
+const STACK_FRAME_BARE = /^\s*at (?:async )?(.+?):(\d+):(\d+)$/;
+const NODE_MODULES_FILE = /[/\\]node_modules[/\\]/;
 const PLAYWRIGHT_PACKAGE_FILE =
 	/[/\\]node_modules[/\\](?:playwright|playwright-core|@playwright[/\\]test)[/\\]/;
 const PLAYWRIGHT_OTEL_PACKAGE_FILE =
 	/[/\\]node_modules[/\\]playwright-opentelemetry[/\\]/;
-const INTERNAL_PLAYWRIGHT_OTEL_FILE =
-	/(?:^|\/)playwright-opentelemetry\/(?:reporter\/)?(?:dist\/(?:fixture|index|playwright-opentelemetry-fixture-[^/]+)\.(?:mjs|cjs|js)|src\/fixture\/[^/]+\.ts)$/;
 const WINDOWS_DRIVE_PATH = /^[a-zA-Z]:[/\\]/;
 
 const CURRENT_MODULE_FILE = resolveCurrentModuleFile();
+const traceRootDirs = new WeakMap<TestTraceContext, string | undefined>();
 
 function resolveCurrentModuleFile(): string | undefined {
 	try {
@@ -61,25 +65,47 @@ export function runWithTestFetchCapture<T>(
 	const previous = {
 		activeTraceContext: state.activeTraceContext,
 		propagateTraceHeaders: state.propagateTraceHeaders,
-		rootDir: traceContext.rootDir,
+		hadRootDir: traceRootDirs.has(traceContext),
+		rootDir: traceRootDirs.get(traceContext),
 	};
 	state.activeTraceContext = traceContext;
 	state.propagateTraceHeaders = options.propagateTraceHeaders === true;
 	if (options.rootDir !== undefined) {
-		traceContext.rootDir = options.rootDir;
+		traceRootDirs.set(traceContext, options.rootDir);
 	}
 	return (async () => {
 		try {
 			return await callback();
 		} finally {
+			finishOpenTestFetches(traceContext);
 			finishOpenCustomSpans(traceContext);
 			if (options.rootDir !== undefined) {
-				traceContext.rootDir = previous.rootDir;
+				if (previous.hadRootDir) {
+					traceRootDirs.set(traceContext, previous.rootDir);
+				} else {
+					traceRootDirs.delete(traceContext);
+				}
 			}
 			state.activeTraceContext = previous.activeTraceContext;
 			state.propagateTraceHeaders = previous.propagateTraceHeaders;
 		}
 	})();
+}
+
+/**
+ * Stamps any `fetch()` calls still pending when a test ends or times out so
+ * they appear as errored spans up to teardown rather than 0 ms unset spans.
+ */
+function finishOpenTestFetches(traceContext: TestTraceContext): void {
+	const endTime = new Date().toISOString();
+	for (const captured of traceContext.testFetches) {
+		if (captured.endTime !== undefined) {
+			continue;
+		}
+		captured.endTime = endTime;
+		captured.abandoned = true;
+		captured.errorMessage = ABANDONED_TEST_FETCH_MESSAGE;
+	}
 }
 
 export function resetTestFetchCaptureForTest(): void {
@@ -123,7 +149,7 @@ const patchedFetch: typeof fetch = async (input, init) => {
 	}
 
 	// Capture the user call site synchronously before the first await.
-	const location = captureCallSite(traceContext.rootDir);
+	const location = captureCallSite(traceRootDirs.get(traceContext));
 
 	// The span's ID goes out with the request, so the spans of the service
 	// that answers become its children.
@@ -150,18 +176,22 @@ const patchedFetch: typeof fetch = async (input, init) => {
 		startTime: new Date().toISOString(),
 		...(location !== undefined ? { location } : {}),
 	};
-	(traceContext.testFetches ??= []).push(captured);
+	traceContext.testFetches.push(captured);
 
 	try {
 		const response = await state.originalFetch(input, sentInit);
-		recordResponse(captured, response);
+		if (!captured.abandoned) {
+			recordResponse(captured, response);
+		}
 		return response;
 	} catch (error) {
-		captured.endTime = new Date().toISOString();
-		captured.errorType = errorType(error);
-		const message = errorMessage(error);
-		if (message !== undefined) {
-			captured.errorMessage = message;
+		if (!captured.abandoned) {
+			captured.endTime = new Date().toISOString();
+			captured.errorType = errorType(error);
+			const message = errorMessage(error);
+			if (message !== undefined) {
+				captured.errorMessage = message;
+			}
 		}
 		throw error;
 	}
@@ -262,7 +292,9 @@ function captureCallSite(
 /**
  * Extracts the first user call-site frame from a V8 stack trace, skipping
  * Node internals, Playwright packages, and `playwright-opentelemetry` frames.
- * Returns `file` relative to `rootDir` (when provided) with forward slashes.
+ * Prefers frames outside `node_modules` so SDK wrappers attribute back to the
+ * test or helper that called them, falling back to the first third-party frame
+ * only when no user frame is on the stack.
  */
 export function parseCallSiteFromStack(
 	stack: string | undefined,
@@ -272,8 +304,11 @@ export function parseCallSiteFromStack(
 		return undefined;
 	}
 
+	let fallbackNodeModules: TestFetchLocation | undefined;
+
 	for (const line of stack.split("\n")) {
-		const match = STACK_FRAME_LOCATION.exec(line);
+		const match =
+			STACK_FRAME_WITH_PARENS.exec(line) ?? STACK_FRAME_BARE.exec(line);
 		if (!match) {
 			continue;
 		}
@@ -289,36 +324,40 @@ export function parseCallSiteFromStack(
 			file = rawFile;
 		}
 
-		if (!isAbsolutePath(file) || isSkippedStackFrameFile(file)) {
+		if (!isAbsolutePath(file) || isInternalFrameFile(file)) {
 			continue;
 		}
 
-		return {
+		const location: TestFetchLocation = {
 			file: relativePosixPath(rootDir, file),
 			line: Number(match[2]),
 			column: Number(match[3]),
 		};
+
+		if (!NODE_MODULES_FILE.test(file)) {
+			return location;
+		}
+		fallbackNodeModules ??= location;
 	}
 
-	return undefined;
+	return fallbackNodeModules;
 }
 
 function isAbsolutePath(file: string): boolean {
 	return path.isAbsolute(file) || WINDOWS_DRIVE_PATH.test(file);
 }
 
-function isSkippedStackFrameFile(file: string): boolean {
+function isInternalFrameFile(file: string): boolean {
 	if (
 		PLAYWRIGHT_PACKAGE_FILE.test(file) ||
 		PLAYWRIGHT_OTEL_PACKAGE_FILE.test(file)
 	) {
 		return true;
 	}
-	const normalized = file.replace(/\\/g, "/");
-	if (CURRENT_MODULE_FILE && normalized === CURRENT_MODULE_FILE) {
-		return true;
+	if (!CURRENT_MODULE_FILE) {
+		return false;
 	}
-	return INTERNAL_PLAYWRIGHT_OTEL_FILE.test(normalized);
+	return file.replace(/\\/g, "/") === CURRENT_MODULE_FILE;
 }
 
 function relativePosixPath(rootDir: string | undefined, file: string): string {

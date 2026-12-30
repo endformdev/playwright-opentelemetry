@@ -1,5 +1,6 @@
 import { generateSpanId, type Span } from "../shared/otel";
 import {
+	ABANDONED_TEST_FETCH_MESSAGE,
 	type CapturedTestFetch,
 	testFetchHttpAttributes,
 } from "../shared/test-fetches";
@@ -27,8 +28,7 @@ const ENCLOSING_STEP_CATEGORIES = new Set(["hook", "fixture", "test.step"]);
 
 export interface StepWindow {
 	spanId: string;
-	category: string;
-	title: string;
+	parentSpanId?: string;
 	phase?: "before" | "after";
 	startMs: number;
 	endMs: number;
@@ -43,13 +43,19 @@ export function isEnclosingStepCategory(category: string): boolean {
 /**
  * Finds the most specific enclosing Playwright step for a Node `fetch()` call.
  *
- * Tier 1: Full containment with +1ms end-boundary tolerance for Playwright's
- *         monotonic duration rounding (`floor(start) + round(end - start)` can
- *         be 1ms less than `floor(end)`), excluding calls that begin right at a
- *         positive-duration step's trailing boundary and extend past it.
- * Tier 2: Start strictly inside the step (`step.startMs <= fetchStartMs &&
- *         fetchStartMs < step.endMs`), for unawaited fetches that outlive the
- *         step that started them.
+ * - For zero-duration fetches (`fetchStartMs === fetchEndMs`), requires strict
+ *   interior containment (`step.startMs < t && t < step.endMs`) so a fast
+ *   test-body fetch that lands on the exact millisecond a hook or step begins
+ *   or ends is never misattributed to that adjacent hook or step.
+ * - For positive-duration fetches:
+ *   1. Full containment (`step.startMs <= fetchStartMs && fetchEndMs <= step.endMs`).
+ *   2. Top-level fallback when no step fully contains the fetch (for unawaited
+ *      fetches that outlive their enclosing step tree): started inside
+ *      (`step.startMs <= fetchStartMs && fetchStartMs < step.endMs`).
+ * - When multiple candidates match and do not form a single ancestor-descendant
+ *   chain (e.g. concurrent `Promise.all([stepA, stepB])`), falls back to their
+ *   lowest common ancestor (or `undefined` -> root test span) instead of
+ *   guessing between concurrent siblings.
  */
 export function findEnclosingStep(
 	steps: readonly StepWindow[],
@@ -57,62 +63,85 @@ export function findEnclosingStep(
 	fetchEndMs: number,
 ): StepWindow | undefined {
 	const endMs = Math.max(fetchStartMs, fetchEndMs);
+	const byId = new Map(steps.map((step) => [step.spanId, step]));
+
+	if (endMs === fetchStartMs) {
+		const strictlyContained = steps.filter(
+			(step) => step.startMs < fetchStartMs && fetchStartMs < step.endMs,
+		);
+		return resolveUniqueOrCommonAncestor(strictlyContained, byId);
+	}
 
 	const contained = steps.filter(
-		(step) =>
-			step.startMs <= fetchStartMs &&
-			fetchStartMs <= step.endMs &&
-			endMs <= step.endMs + 1 &&
-			!(fetchStartMs === step.endMs && endMs > step.endMs),
+		(step) => step.startMs <= fetchStartMs && endMs <= step.endMs,
 	);
 	if (contained.length > 0) {
-		return pickBestStep(contained, fetchStartMs, endMs);
+		return resolveUniqueOrCommonAncestor(contained, byId);
 	}
 
 	const startedInside = steps.filter(
 		(step) => step.startMs <= fetchStartMs && fetchStartMs < step.endMs,
 	);
 	if (startedInside.length > 0) {
-		return pickBestStep(startedInside, fetchStartMs, endMs);
+		return resolveUniqueOrCommonAncestor(startedInside, byId);
 	}
 
 	return undefined;
 }
 
-function pickBestStep(
+function resolveUniqueOrCommonAncestor(
 	candidates: readonly StepWindow[],
-	fetchStartMs: number,
-	fetchEndMs: number,
-): StepWindow {
-	return [...candidates].sort((a, b) => {
-		// Prefer steps where the fetch did not start right on a positive-duration
-		// step's trailing edge (e.g. a 0ms fetch at the boundary between steps).
-		const aTrailing = a.endMs > a.startMs && fetchStartMs === a.endMs ? 1 : 0;
-		const bTrailing = b.endMs > b.startMs && fetchStartMs === b.endMs ? 1 : 0;
-		if (aTrailing !== bTrailing) {
-			return aTrailing - bTrailing;
+	byId: ReadonlyMap<string, StepWindow>,
+): StepWindow | undefined {
+	if (candidates.length === 0) {
+		return undefined;
+	}
+	if (candidates.length === 1) {
+		return candidates[0];
+	}
+
+	const chains = candidates.map((step) => ancestorChain(step, byId));
+	const deepest = [...candidates].sort((a, b) =>
+		b.depth !== a.depth ? b.depth - a.depth : b.order - a.order,
+	)[0];
+	const deepestAncestors = new Set(
+		ancestorChain(deepest, byId).map((step) => step.spanId),
+	);
+	if (candidates.every((candidate) => deepestAncestors.has(candidate.spanId))) {
+		return deepest;
+	}
+
+	// Concurrent non-nested candidates: return their lowest common ancestor
+	// (or undefined so the caller falls back to the root test span).
+	let lca: StepWindow | undefined;
+	const minLength = Math.min(...chains.map((chain) => chain.length));
+	for (let index = 0; index < minLength; index++) {
+		const step = chains[0][index];
+		if (chains.every((chain) => chain[index].spanId === step.spanId)) {
+			lca = step;
+		} else {
+			break;
 		}
-		// Prefer deeper (more specific) nested steps.
-		if (a.depth !== b.depth) {
-			return b.depth - a.depth;
-		}
-		// At the same depth, prefer exact end containment over +1ms rounding.
-		const aExactEnd = fetchEndMs <= a.endMs ? 0 : 1;
-		const bExactEnd = fetchEndMs <= b.endMs ? 0 : 1;
-		if (aExactEnd !== bExactEnd) {
-			return aExactEnd - bExactEnd;
-		}
-		// Prefer the narrower time window (e.g. concurrent sibling steps).
-		const aDuration = a.endMs - a.startMs;
-		const bDuration = b.endMs - b.startMs;
-		if (aDuration !== bDuration) {
-			return aDuration - bDuration;
-		}
-		if (a.startMs !== b.startMs) {
-			return b.startMs - a.startMs;
-		}
-		return b.order - a.order;
-	})[0];
+	}
+	return lca;
+}
+
+/** Outermost-first ancestor chain ending with `step`. */
+function ancestorChain(
+	step: StepWindow,
+	byId: ReadonlyMap<string, StepWindow>,
+): StepWindow[] {
+	const chain: StepWindow[] = [];
+	const seen = new Set<string>();
+	for (
+		let current: StepWindow | undefined = step;
+		current && !seen.has(current.spanId);
+		current = current.parentSpanId ? byId.get(current.parentSpanId) : undefined
+	) {
+		seen.add(current.spanId);
+		chain.unshift(current);
+	}
+	return chain;
 }
 
 export function testFetchSpan(
@@ -160,9 +189,18 @@ export function testFetchSpan(
 		attributes[ATTR_CODE_COLUMN_NUMBER] = captured.location.column;
 	}
 
+	const unsettled =
+		captured.abandoned === true ||
+		(captured.endTime === undefined &&
+			captured.statusCode === undefined &&
+			captured.errorType === undefined);
 	const failed =
+		unsettled ||
 		captured.errorType !== undefined ||
 		(captured.statusCode !== undefined && captured.statusCode >= 400);
+	const message =
+		captured.errorMessage ??
+		(unsettled ? ABANDONED_TEST_FETCH_MESSAGE : undefined);
 
 	return {
 		traceId: options.traceId,
@@ -175,9 +213,7 @@ export function testFetchSpan(
 		status: failed
 			? {
 					code: SPAN_STATUS_CODE_ERROR,
-					...(captured.errorMessage !== undefined
-						? { message: captured.errorMessage }
-						: {}),
+					...(message !== undefined ? { message } : {}),
 				}
 			: { code: SPAN_STATUS_CODE_UNSET },
 		attributes,

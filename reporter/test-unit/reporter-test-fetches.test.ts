@@ -370,7 +370,7 @@ describe("PlaywrightOpentelemetryReporter - test worker fetch attribution", () =
 		);
 	});
 
-	it("marks 4xx/5xx responses and rejected fetches with error status and handles unsettled fetches", async () => {
+	it("marks 4xx/5xx responses, rejected fetches, and abandoned fetches with error status", async () => {
 		const spans = await report(
 			[],
 			[
@@ -383,7 +383,13 @@ describe("PlaywrightOpentelemetryReporter - test worker fetch attribution", () =
 					errorType: "TypeError",
 					errorMessage: "fetch failed",
 				}),
-				capturedFetch("https://api.example.com/in-flight", 300, 300, {
+				capturedFetch("https://api.example.com/abandoned", 300, 500, {
+					statusCode: undefined,
+					responseHeaders: undefined,
+					abandoned: true,
+					errorMessage: "Fetch still pending when test ended",
+				}),
+				capturedFetch("https://api.example.com/in-flight", 350, 350, {
 					endTime: undefined,
 					statusCode: undefined,
 					responseHeaders: undefined,
@@ -399,10 +405,21 @@ describe("PlaywrightOpentelemetryReporter - test worker fetch attribution", () =
 		expect(down.status).toEqual({ code: 2, message: "fetch failed" });
 		expect(down.attributes["error.type"]).toBe("TypeError");
 
+		const abandoned = findFetchSpan(spans, "/abandoned");
+		expect(abandoned.status).toEqual({
+			code: 2,
+			message: "Fetch still pending when test ended",
+		});
+		expect(abandoned.startTime).toEqual(at(300));
+		expect(abandoned.endTime).toEqual(at(500));
+
 		const inFlight = findFetchSpan(spans, "/in-flight");
-		expect(inFlight.status).toEqual({ code: 0 });
-		expect(inFlight.startTime).toEqual(at(300));
-		expect(inFlight.endTime).toEqual(at(300));
+		expect(inFlight.status).toEqual({
+			code: 2,
+			message: "Fetch still pending when test ended",
+		});
+		expect(inFlight.startTime).toEqual(at(350));
+		expect(inFlight.endTime).toEqual(at(350));
 	});
 
 	it("reads test fetches from the handoff directory and writes them to trace zip without duplicating fixture spans", async () => {
@@ -511,23 +528,58 @@ describe("PlaywrightOpentelemetryReporter - test worker fetch attribution", () =
 		warn.mockRestore();
 	});
 
-	it("attributes Worker Cleanup fetches to phase after", async () => {
+	it("falls back to common ancestor or root when concurrent steps overlap a fetch", async () => {
 		const spans = await report(
 			[
 				{
-					title: "Worker Cleanup",
+					title: "Before Hooks",
 					category: "hook",
-					startTime: at(900),
+					startTime: at(0),
+					duration: 200,
+					steps: [
+						{
+							title: 'Fixture "a"',
+							category: "fixture",
+							startTime: at(10),
+							duration: 150,
+						},
+						{
+							title: 'Fixture "b"',
+							category: "fixture",
+							startTime: at(20),
+							duration: 100,
+						},
+					],
+				},
+				{
+					title: "Branch A",
+					category: "test.step",
+					startTime: at(300),
 					duration: 100,
 				},
+				{
+					title: "Branch B",
+					category: "test.step",
+					startTime: at(300),
+					duration: 200,
+				},
 			],
-			[capturedFetch("https://api.example.com/cleanup", 920, 960)],
+			[
+				capturedFetch("https://api.example.com/concurrent-fixtures", 40, 80),
+				capturedFetch("https://api.example.com/concurrent-steps", 320, 360),
+			],
 		);
 
-		const cleanupStep = findStepSpan(spans, "Worker Cleanup", "after");
-		const cleanupFetch = findFetchSpan(spans, "/cleanup");
-		expect(cleanupFetch.parentSpanId).toBe(cleanupStep.spanId);
-		expect(cleanupFetch.attributes[ATTR_TEST_PHASE]).toBe("after");
+		const testSpan = spans[0];
+		const beforeHooksStep = findStepSpan(spans, "Before Hooks", "before");
+
+		const fixtureFetch = findFetchSpan(spans, "/concurrent-fixtures");
+		expect(fixtureFetch.parentSpanId).toBe(beforeHooksStep.spanId);
+		expect(fixtureFetch.attributes[ATTR_TEST_PHASE]).toBe("before");
+
+		const bodyFetch = findFetchSpan(spans, "/concurrent-steps");
+		expect(bodyFetch.parentSpanId).toBe(testSpan.spanId);
+		expect(bodyFetch.attributes).not.toHaveProperty(ATTR_TEST_PHASE);
 	});
 });
 
@@ -541,8 +593,6 @@ describe("findEnclosingStep edge cases", () => {
 	): StepWindow {
 		return {
 			spanId,
-			category: "test.step",
-			title: spanId,
 			startMs,
 			endMs,
 			depth,
@@ -552,61 +602,49 @@ describe("findEnclosingStep edge cases", () => {
 	}
 
 	it("does not misclassify a body fetch starting on the exact millisecond Before Hooks ends", () => {
-		const steps = [
-			win("before", 1000, 1050, 0, { category: "hook", phase: "before" }),
-		];
+		const steps = [win("before", 1000, 1050, 0, { phase: "before" })];
 
 		expect(findEnclosingStep(steps, 1050, 1051)).toBeUndefined();
 		expect(findEnclosingStep(steps, 1050, 1070)).toBeUndefined();
 	});
 
-	it("handles +1ms monotonic duration rounding on a nested fixture without falling back to Before Hooks", () => {
+	it("requires strict interior containment for zero-duration fetches to avoid boundary misattribution", () => {
 		const steps = [
-			win("before", 1000, 1051, 0, { category: "hook", phase: "before" }),
-			win("fixture", 1005, 1049, 1, { category: "fixture", phase: "before" }),
-		];
-
-		expect(findEnclosingStep(steps, 1020, 1050)?.spanId).toBe("fixture");
-	});
-
-	it("matches a 0ms fetch inside a 0ms step", () => {
-		const steps = [win("fast-step", 1000, 1000, 0)];
-
-		expect(findEnclosingStep(steps, 1000, 1000)?.spanId).toBe("fast-step");
-	});
-
-	it("prefers the newly started step over a preceding step's trailing edge for a 0ms fetch at the boundary", () => {
-		const steps = [
-			win("before", 1000, 1050, 0, {
-				category: "hook",
-				phase: "before",
-				order: 0,
-			}),
-			win("fixture", 1010, 1050, 1, {
-				category: "fixture",
+			win("before", 1000, 1050, 0, { phase: "before", order: 0 }),
+			win("fixture", 1010, 1040, 1, {
+				parentSpanId: "before",
 				phase: "before",
 				order: 1,
 			}),
-			win("body-step", 1050, 1080, 0, { category: "test.step", order: 2 }),
+			win("zero-ms-fixture", 1045, 1045, 1, {
+				parentSpanId: "before",
+				phase: "before",
+				order: 2,
+			}),
+			win("body-step", 1050, 1080, 0, { order: 3 }),
+			win("after", 1090, 1120, 0, { phase: "after", order: 4 }),
 		];
 
-		expect(findEnclosingStep(steps, 1050, 1050)?.spanId).toBe("body-step");
+		// Strictly inside a nested fixture -> attributes to that fixture.
+		expect(findEnclosingStep(steps, 1025, 1025)?.spanId).toBe("fixture");
+		// On a 0ms child fixture boundary -> falls back to strictly enclosing Before Hooks.
+		expect(findEnclosingStep(steps, 1045, 1045)?.spanId).toBe("before");
+		// On the boundary between Before Hooks and body-step -> conservatively falls back to root.
+		expect(findEnclosingStep(steps, 1050, 1050)).toBeUndefined();
+		// On the exact millisecond After Hooks starts -> conservatively falls back to root.
+		expect(findEnclosingStep(steps, 1090, 1090)).toBeUndefined();
 	});
 
 	it("does not parent a fetch under a preceding 0ms child fixture when the enclosing hook contains the fetch", () => {
 		const steps = [
-			win("before-hooks", 615, 621, 0, {
-				category: "hook",
-				phase: "before",
-				order: 0,
-			}),
+			win("before-hooks", 615, 621, 0, { phase: "before", order: 0 }),
 			win("before-each", 615, 619, 1, {
-				category: "hook",
+				parentSpanId: "before-hooks",
 				phase: "before",
 				order: 1,
 			}),
 			win("zero-ms-fixture", 617, 617, 2, {
-				category: "fixture",
+				parentSpanId: "before-each",
 				phase: "before",
 				order: 2,
 			}),
@@ -615,10 +653,33 @@ describe("findEnclosingStep edge cases", () => {
 		expect(findEnclosingStep(steps, 617, 618)?.spanId).toBe("before-each");
 	});
 
-	it("attributes an unawaited fetch that outlives its enclosing fixture to that fixture", () => {
+	it("falls back to the lowest common ancestor for ambiguous concurrent sibling steps", () => {
 		const steps = [
-			win("before", 1000, 1050, 0, { category: "hook", phase: "before" }),
-			win("fixture", 1010, 1040, 1, { category: "fixture", phase: "before" }),
+			win("outer", 1000, 1200, 0, { order: 0 }),
+			win("short", 1010, 1060, 1, { parentSpanId: "outer", order: 1 }),
+			win("long", 1010, 1180, 1, { parentSpanId: "outer", order: 2 }),
+		];
+
+		expect(findEnclosingStep(steps, 1020, 1050)?.spanId).toBe("outer");
+	});
+
+	it("falls back to root when top-level concurrent steps both contain a fetch", () => {
+		const steps = [
+			win("short", 1000, 1060, 0, { order: 0 }),
+			win("long", 1000, 1180, 0, { order: 1 }),
+		];
+
+		expect(findEnclosingStep(steps, 1020, 1050)).toBeUndefined();
+	});
+
+	it("attributes an unawaited fetch that outlives its enclosing fixture tree to that fixture", () => {
+		const steps = [
+			win("before", 1000, 1050, 0, { phase: "before", order: 0 }),
+			win("fixture", 1010, 1040, 1, {
+				parentSpanId: "before",
+				phase: "before",
+				order: 1,
+			}),
 		];
 
 		expect(findEnclosingStep(steps, 1020, 1200)?.spanId).toBe("fixture");

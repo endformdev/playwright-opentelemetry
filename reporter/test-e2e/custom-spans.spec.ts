@@ -83,14 +83,14 @@ test("records custom spans and scopes fetch capture inside a Playwright worker",
 		const checkoutSpan = testTraceContext.spans.find(
 			(s) => s.name === "Checkout",
 		)!;
-		const sutFetch = testTraceContext.testFetches?.find((f) =>
+		const sutFetch = testTraceContext.testFetches.find((f) =>
 			f.url.endsWith("/sut"),
 		)!;
 		expect(sutFetch.parentSpanId).toBe(checkoutSpan.spanId);
 
 		// Suppressed fetch calls produced no captured fetches and no traceparent headers.
 		expect(
-			(testTraceContext.testFetches ?? []).filter((f) =>
+			testTraceContext.testFetches.filter((f) =>
 				["/llm", "/suppressed", "/runtime-suppressed"].some((suffix) =>
 					f.url.endsWith(suffix),
 				),

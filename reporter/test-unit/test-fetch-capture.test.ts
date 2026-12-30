@@ -134,7 +134,7 @@ describe("test worker fetch capture", () => {
 		expect(traceContext.testFetches?.[0]).not.toHaveProperty("statusCode");
 	});
 
-	it("records an in-flight fetch before it settles", async () => {
+	it("finalizes still-pending fetches as abandoned when capture ends and ignores late settlement", async () => {
 		let resolveFetch!: (response: Response) => void;
 		globalThis.fetch = vi.fn<typeof fetch>().mockReturnValue(
 			new Promise<Response>((resolve) => {
@@ -149,17 +149,28 @@ describe("test worker fetch capture", () => {
 		});
 
 		expect(traceContext.testFetches).toHaveLength(1);
-		expect(traceContext.testFetches?.[0]).not.toHaveProperty("endTime");
-		expect(traceContext.testFetches?.[0]).not.toHaveProperty("statusCode");
-
-		resolveFetch(new Response("ok", { status: 200 }));
-		await pending;
-		expect(traceContext.testFetches?.[0]).toEqual(
+		expect(traceContext.testFetches[0]).toEqual(
 			expect.objectContaining({
-				statusCode: 200,
+				url: "https://api.example.com/slow",
 				endTime: expect.any(String),
+				abandoned: true,
+				errorMessage: "Fetch still pending when test ended",
 			}),
 		);
+		expect(traceContext.testFetches[0]).not.toHaveProperty("statusCode");
+
+		// Settling after teardown must not overwrite the finalized abandoned fetch.
+		const finalizedEndTime = traceContext.testFetches[0].endTime;
+		resolveFetch(new Response("ok", { status: 200 }));
+		await pending;
+		expect(traceContext.testFetches[0]).toEqual(
+			expect.objectContaining({
+				endTime: finalizedEndTime,
+				abandoned: true,
+				errorMessage: "Fetch still pending when test ended",
+			}),
+		);
+		expect(traceContext.testFetches[0]).not.toHaveProperty("statusCode");
 	});
 
 	it("sends a traceparent header with the ID of the call's span when propagating", async () => {
@@ -242,7 +253,7 @@ describe("test worker fetch capture", () => {
 });
 
 describe("parseCallSiteFromStack", () => {
-	it("skips Node, Playwright, and playwright-opentelemetry frames", () => {
+	it("skips Node, Playwright, playwright-opentelemetry, and third-party node_modules frames to land on user code", () => {
 		const stack = [
 			"Error",
 			"    at patchedFetch (node:internal/fetch:10:5)",
@@ -250,6 +261,7 @@ describe("parseCallSiteFromStack", () => {
 			"    at /repo/node_modules/@playwright/test/lib/worker.js:100:12",
 			"    at /repo/node_modules/playwright-core/lib/client.js:55:8",
 			"    at /repo/node_modules/playwright/lib/worker/fixtureRunner.js:90:4",
+			"    at ApiClient.request (/repo/node_modules/fake-sdk/dist/index.js:14:9)",
 			"    at async /repo/tests/fixtures/auth.ts:18:22",
 			"    at async /repo/tests/checkout.spec.ts:44:5",
 		].join("\n");
@@ -258,6 +270,33 @@ describe("parseCallSiteFromStack", () => {
 			file: "fixtures/auth.ts",
 			line: 18,
 			column: 22,
+		});
+	});
+
+	it("falls back to the first third-party node_modules frame when no user frame is on the stack", () => {
+		const stack = [
+			"Error",
+			"    at /repo/node_modules/playwright/lib/worker/fixtureRunner.js:90:4",
+			"    at ApiClient.request (/repo/node_modules/fake-sdk/dist/index.js:14:9)",
+		].join("\n");
+
+		expect(parseCallSiteFromStack(stack, "/repo/tests")).toEqual({
+			file: "../node_modules/fake-sdk/dist/index.js",
+			line: 14,
+			column: 9,
+		});
+	});
+
+	it("parses anonymous CJS frames whose path contains spaces and parentheses", () => {
+		const stack = [
+			"Error",
+			"    at /repo/dir (copy)/tests/checkout.spec.ts:27:11",
+		].join("\n");
+
+		expect(parseCallSiteFromStack(stack, "/repo/dir (copy)/tests")).toEqual({
+			file: "checkout.spec.ts",
+			line: 27,
+			column: 11,
 		});
 	});
 

@@ -9,6 +9,8 @@ import type { SpanAttributeValue } from "./otel";
  */
 export const TEST_FETCHES_ATTACHMENT_NAME =
 	"playwright-opentelemetry-test-fetches";
+export const ABANDONED_TEST_FETCH_MESSAGE =
+	"Fetch still pending when test ended";
 
 export interface TestFetchLocation {
 	file: string;
@@ -31,15 +33,17 @@ export interface CapturedTestFetch {
 	url: string;
 	/** ISO timestamp when `fetch()` started. */
 	startTime: string;
-	/** ISO timestamp when `fetch()` settled. Missing if the test ended first. */
+	/** ISO timestamp when `fetch()` settled (or when the test ended if abandoned). */
 	endTime?: string;
 	statusCode?: number;
 	/** Only {@link RECORDED_TEST_FETCH_RESPONSE_HEADERS}, keyed in lower case. */
 	responseHeaders?: Record<string, string>;
 	/** Error name when `fetch()` rejected. */
 	errorType?: string;
-	/** Error message when `fetch()` rejected. */
+	/** Error message when `fetch()` rejected or was still pending when the test ended. */
 	errorMessage?: string;
+	/** True when `fetch()` had not settled by the time test capture ended. */
+	abandoned?: boolean;
 	/**
 	 * User call site where `fetch()` was called, with `file` relative to
 	 * Playwright's `rootDir` using forward slashes.
@@ -83,6 +87,9 @@ function isCapturedTestFetch(value: unknown): value is CapturedTestFetch {
 		(typeof entry.endTime !== "string" ||
 			Number.isNaN(new Date(entry.endTime).getTime()))
 	) {
+		return false;
+	}
+	if (entry.abandoned !== undefined && typeof entry.abandoned !== "boolean") {
 		return false;
 	}
 	if (entry.location !== undefined && !isTestFetchLocation(entry.location)) {

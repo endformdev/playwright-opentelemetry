@@ -50,7 +50,12 @@ const lifecycleTest = base.extend<{
 	lifecycleServer: LifecycleServer;
 	lifecycleFixture: string;
 }>({
-	lifecycleServer: async ({}, use, testInfo) => {
+	lifecycleServer: async (
+		// oxlint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture dependencies
+		{},
+		use,
+		testInfo,
+	) => {
 		const receivedTraceparents = new Map<string, string | undefined>();
 		const server = createServer((request, response) => {
 			const urlPath = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
@@ -59,8 +64,12 @@ const lifecycleTest = base.extend<{
 				urlPath,
 				typeof header === "string" ? header : undefined,
 			);
-			response.writeHead(200, { "content-type": "application/json" });
-			response.end(JSON.stringify({ path: urlPath }));
+			// Ensure every captured fetch has positive millisecond duration so
+			// timestamp-based step attribution is deterministic across fast runs.
+			setTimeout(() => {
+				response.writeHead(200, { "content-type": "application/json" });
+				response.end(JSON.stringify({ path: urlPath }));
+			}, 5);
 		});
 		await new Promise<void>((resolve, reject) => {
 			server.once("error", reject);
@@ -168,11 +177,13 @@ lifecycleTest.describe("fetch phase and step attribution", () => {
 function startFixtureServer(): Promise<Server> {
 	const server = createServer((request, response) => {
 		if (request.url?.startsWith("/fixture-fetch")) {
-			response.writeHead(202, {
-				"content-type": "text/plain",
-				"x-received-traceparent": request.headers.traceparent ?? "none",
-			});
-			response.end("fixture fetch response");
+			setTimeout(() => {
+				response.writeHead(202, {
+					"content-type": "text/plain",
+					"x-received-traceparent": request.headers.traceparent ?? "none",
+				});
+				response.end("fixture fetch response");
+			}, 5);
 			return;
 		}
 

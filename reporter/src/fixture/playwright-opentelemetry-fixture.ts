@@ -188,7 +188,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					testInfo,
 				});
 				await handOffApiRequests(requests, config, { trace, testInfo });
-				await handOffTestFetches(traceContext.testFetches ?? [], config, {
+				await handOffTestFetches(traceContext.testFetches, config, {
 					trace,
 					testInfo,
 				});

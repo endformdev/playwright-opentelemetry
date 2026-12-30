@@ -60,8 +60,8 @@ export function buildTestStructure(steps: Span[]): TestStructure {
 		return false;
 	};
 
-	// Requests hang off the test rather than the step that made them, so only
-	// their time tells that they belong to the hooks.
+	// Older traces and top-level requests may hang off the test span rather than
+	// a hook step, so also fall back to checking hook time bounds.
 	const startsDuringHooks = (span: Span): boolean =>
 		[beforeHooks, afterHooks].some(
 			(hooks) =>
