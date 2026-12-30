@@ -18,6 +18,12 @@ import {
 	startApiRequestRecording,
 } from "./api-request-capture";
 import {
+	beginFixtureDependencyTracking,
+	finishFixtureDependencyTracking,
+	handOffFixtureDependencies,
+} from "./fixture-dependencies";
+import type { FixtureDependenciesHandoff } from "../shared/fixture-dependencies";
+import {
 	hasPlaywrightOpentelemetryReporter,
 	MISSING_PLAYWRIGHT_OPENTELEMETRY_REPORTER_ERROR,
 } from "./reporter-config";
@@ -157,6 +163,9 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				const config = resolvePlaywrightOpentelemetryConfig(
 					playwrightOpentelemetry,
 				);
+				const fixtureDependencies = beginFixtureDependencyTracking(testInfo, {
+					trackPriorBeforeAllHistory: config.attachFixtureData,
+				});
 				const traceContext = await createTestTraceContext(testInfo, config);
 				const apiRequests = startApiRequestRecording({
 					rootDir: testInfo.config.rootDir,
@@ -171,12 +180,25 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					testInfo,
 				});
 				let requests: CapturedApiRequest[];
+				let fixtureDependenciesHandoff: FixtureDependenciesHandoff | undefined;
 				try {
 					await runWithTestFetchCapture(traceContext, () => use(traceContext), {
 						propagateTraceHeaders: config.propagateTraceHeaders,
 					});
 				} finally {
 					requests = apiRequests.stop();
+					if (fixtureDependencies) {
+						fixtureDependenciesHandoff = finishFixtureDependencyTracking(
+							fixtureDependencies,
+							testInfo,
+						);
+					}
+				}
+				if (fixtureDependenciesHandoff) {
+					await handOffFixtureDependencies(fixtureDependenciesHandoff, config, {
+						trace,
+						testInfo,
+					});
 				}
 				await registration;
 				await flushFixtureSpans(traceContext, config, {

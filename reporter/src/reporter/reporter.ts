@@ -42,7 +42,14 @@ import {
 	parseApiRequestsHandoff,
 } from "../shared/api-requests";
 import {
+	FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+	type FixtureDependenciesHandoff,
+	isInternalFixtureFile,
+	parseFixtureDependenciesHandoff,
+} from "../shared/fixture-dependencies";
+import {
 	API_REQUESTS_HANDOFF_FILE,
+	FIXTURE_DEPENDENCIES_HANDOFF_FILE,
 	FIXTURE_SPANS_HANDOFF_FILE,
 	fixtureHandoffDir,
 	fixtureHandoffRoot,
@@ -65,12 +72,16 @@ import {
 	ATTR_TEST_CASE_TITLE,
 } from "./otel-attributes";
 import {
+	ATTR_TEST_FIXTURES,
 	ATTR_TEST_PHASE,
 	ATTR_TEST_STEP_CATEGORY,
 	ATTR_TEST_STEP_NAME,
 	ATTR_TEST_STEP_PARAM_PREFIX,
 	ATTR_TEST_STEP_SUBTITLE,
 	ATTR_TEST_STEP_TITLE,
+	ATTR_WORKER_REUSED_BEFORE_ALL,
+	ATTR_WORKER_REUSED_FIXTURES,
+	ATTR_WORKER_TEST_INDEX,
 	TEST_SPAN_NAME,
 	TEST_STEP_SPAN_NAME,
 } from "./reporter-attributes";
@@ -83,6 +94,7 @@ import {
 import { extractScreenshotsFromPlaywrightTrace } from "./legacy/trace-zip-screenshots";
 import { sendSpans } from "./sender";
 import { createTraceZipBlob, writeTraceZip } from "./trace-zip-builder";
+import { ReporterWorkerPreconditionTracker } from "./worker-preconditions";
 
 export type { Span } from "../shared/otel";
 
@@ -129,6 +141,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 	private spanBatches: SpanBatch[] = [];
 	private pendingTraceArtifacts: PendingTraceArtifact[] = [];
 	private fixtureHandoffRoots = new Set<string>();
+	private workerPreconditions = new ReporterWorkerPreconditionTracker();
 	private rootDir?: string;
 	private playwrightVersion?: string;
 	private warnedAboutVisibleWrapper = false;
@@ -158,6 +171,15 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 
 	onTestEnd(test: TestCase, result: TestResult): void {
 		const fixtureData = this.takeFixtureData(test, result);
+		const fixtureDependencies = parseFixtureDependencies(
+			fixtureData.fixtureDependencies,
+			test.id,
+		);
+		const preconditions = this.workerPreconditions.observe(
+			test,
+			result,
+			fixtureDependencies,
+		);
 		const config = getTestConfig(test);
 		const traceAttachment = result.attachments.find(
 			(attachment) =>
@@ -228,6 +250,21 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			result.status === "passed" ? "pass" : "fail";
 		attributes["playwright.test.status"] = result.status;
 		attributes["playwright.test.describes"] = describes;
+
+		if (preconditions.declaredFixtures !== undefined) {
+			attributes[ATTR_TEST_FIXTURES] = preconditions.declaredFixtures;
+		}
+		if (preconditions.reusedWorkerFixtures.length > 0) {
+			attributes[ATTR_WORKER_REUSED_FIXTURES] =
+				preconditions.reusedWorkerFixtures;
+		}
+		if (preconditions.reusedBeforeAllHooks.length > 0) {
+			attributes[ATTR_WORKER_REUSED_BEFORE_ALL] =
+				preconditions.reusedBeforeAllHooks;
+		}
+		if (preconditions.workerTestIndex !== undefined) {
+			attributes[ATTR_WORKER_TEST_INDEX] = preconditions.workerTestIndex;
+		}
 
 		if (test.location) {
 			const { file, line, column } = test.location;
@@ -420,6 +457,8 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			traceContext: attachment(TRACE_CONTEXT_ATTACHMENT_NAME)?.body,
 			fixtureSpans: attachment(FIXTURE_SPANS_ATTACHMENT_NAME)?.body,
 			apiRequests: attachment(API_REQUESTS_ATTACHMENT_NAME)?.body,
+			fixtureDependencies: attachment(FIXTURE_DEPENDENCIES_ATTACHMENT_NAME)
+				?.body,
 			screenshotsZip: screenshotsAttachmentPath
 				? readFixtureFile(screenshotsAttachmentPath, { required: true })
 				: undefined,
@@ -442,6 +481,9 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				apiRequests:
 					attached.apiRequests ??
 					readFixtureFile(path.join(dir, API_REQUESTS_HANDOFF_FILE)),
+				fixtureDependencies:
+					attached.fixtureDependencies ??
+					readFixtureFile(path.join(dir, FIXTURE_DEPENDENCIES_HANDOFF_FILE)),
 				screenshotsZip:
 					attached.screenshotsZip ??
 					readFixtureFile(path.join(dir, SCREENSHOTS_HANDOFF_FILE)),
@@ -801,6 +843,7 @@ type FixtureData = {
 	traceContext?: Buffer;
 	fixtureSpans?: Buffer;
 	apiRequests?: Buffer;
+	fixtureDependencies?: Buffer;
 	screenshotsZip?: Buffer<ArrayBuffer>;
 };
 
@@ -1068,6 +1111,23 @@ function parseApiRequests(
 	}
 }
 
+function parseFixtureDependencies(
+	body: Buffer | undefined,
+	testId: string,
+): FixtureDependenciesHandoff | undefined {
+	if (!body) {
+		return undefined;
+	}
+	try {
+		return parseFixtureDependenciesHandoff(body.toString("utf-8"));
+	} catch (error) {
+		console.warn(
+			`Ignoring invalid ${FIXTURE_DEPENDENCIES_ATTACHMENT_NAME} for test ${testId}: ${errorMessage(error)}`,
+		);
+		return undefined;
+	}
+}
+
 /**
  * A param as a span attribute, which holds primitives and string arrays.
  * Any other value, `null` included, is written as JSON with the keys of each
@@ -1107,22 +1167,6 @@ function withSortedKeys(value: unknown): unknown {
 	}
 	return value;
 }
-
-function isInternalFixtureFile(filePath: string): boolean {
-	const file = filePath.replace(/\\/g, "/");
-	return INTERNAL_FIXTURE_FILE_PATTERNS.some((pattern) => pattern.test(file));
-}
-
-const INTERNAL_FIXTURE_FILE_PATTERNS = [
-	/(?:^|\/)dist\/playwright-opentelemetry-fixture-[^/]+\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)dist\/fixture\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)playwright-opentelemetry\/dist\/fixture\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)playwright-opentelemetry\/reporter\/dist\/fixture\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)playwright-opentelemetry\/dist\/playwright-opentelemetry-fixture-[^/]+\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)playwright-opentelemetry\/dist\/fixture\/index\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)playwright-opentelemetry\/(?:reporter\/)?src\/fixture\/playwright-opentelemetry-fixture\.ts$/,
-	/(?:^|\/)playwright-opentelemetry\/(?:reporter\/)?src\/fixture\/api-request-capture\.ts$/,
-] as const;
 
 function isSpanAttributes(value: unknown): value is Span["attributes"] {
 	if (!isRecord(value)) {

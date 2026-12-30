@@ -16,7 +16,7 @@ import {
 	RECORDED_RESPONSE_HEADERS,
 } from "../shared/api-requests";
 import type { ResolvedPlaywrightOpentelemetryConfig } from "../shared/config";
-import { filterRetainedDestinations } from "../shared/destinations";
+import { hasRetainedOutput } from "../shared/destinations";
 import {
 	API_REQUESTS_HANDOFF_FILE,
 	type FixtureHandoffTestInfo,
@@ -374,14 +374,7 @@ export async function handOffApiRequests(
 	try {
 		const retainsTrace = (trace: PlaywrightTraceOption | null) =>
 			shouldRetainPlaywrightTrace(trace ?? options.trace, options.testInfo);
-		const retained =
-			(config.storeTraceZip && retainsTrace(config.trace)) ||
-			[config.otlpDestinations, config.playwrightTraceApiDestinations].some(
-				(destinations) =>
-					filterRetainedDestinations(destinations, config.trace, retainsTrace)
-						.length > 0,
-			);
-		if (requests.length === 0 || !retained) {
+		if (requests.length === 0 || !hasRetainedOutput(config, retainsTrace)) {
 			return;
 		}
 

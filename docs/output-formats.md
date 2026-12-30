@@ -34,4 +34,11 @@ Reporter step spans in Before Hooks carry `playwright.test.phase: "before"`; spa
 
 The trace viewer derives base test information from the root `playwright.test` span attributes, including `test.case.title`, `playwright.test.describes`, `playwright.test.status`, `code.file.path`, and `code.line.number`.
 
+The root `playwright.test` span may also carry additive fixture and worker precondition attributes:
+
+- `playwright.test.fixtures` (`string[]`) — fixture names declared in the test function's parameter destructuring (including option, `{ box: true }`, and worker-scoped fixtures), with `playwright-opentelemetry`'s own internal fixtures filtered out. Omitted when the test function could not be inspected (for example in reporter-only mode without the fixture).
+- `playwright.worker.reused_fixtures` (`string[]`) — worker-scoped fixtures initialized by an earlier test in the same worker process that remain live during this test, without double-counting their setup duration. Uses Playwright's fixture step title (which reflects a fixture's custom `{ title }` option when set). Note: a test-scoped `{ option: true }` fixture consumed exclusively inside `beforeAll`/`afterAll` (and not by that test) is indistinguishable from a worker-fixture setup step in Playwright's step tree until a later test uses it. Omitted when empty.
+- `playwright.worker.reused_before_all` (`string[]`) — `beforeAll` hook titles executed earlier in the same worker for an active ancestor suite and reused by this test. Automatically pruned when leaving a `describe` block or file. In reporter-only mode without the fixture, only untitled `beforeAll hook` steps are detected. Omitted when empty.
+- `playwright.worker.test_index` (`int`) — 0-based count of tests run so far in the current worker process (`0` on a fresh or restarted worker, `1+` on a warm worker).
+
 To serve this API from your own storage, see [Deploy your own Trace API](deploy-the-trace-api.md).
