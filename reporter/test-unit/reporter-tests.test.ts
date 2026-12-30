@@ -861,7 +861,42 @@ describe("PlaywrightOpentelemetryReporter - Project, Tag, and Annotation Metadat
 		]);
 	});
 
-	it("omits project, tag, and annotation attributes when absent, empty, or only internal", async () => {
+	it("prefers direct test.parent.project().dependencies over FullConfig.projects when present (including explicit empty)", async () => {
+		await runReporterTest({
+			config: {
+				projects: [{ name: "chromium", dependencies: ["from-config"] }],
+			},
+			test: {
+				title: "direct non-empty dependencies take precedence",
+				projectName: "chromium",
+				projectDependencies: ["from-project"],
+			},
+		});
+
+		expect(getRootTestSpan().attributes[ATTR_PROJECT_DEPENDENCIES]).toEqual([
+			"from-project",
+		]);
+
+		vi.clearAllMocks();
+
+		await runReporterTest({
+			config: {
+				projects: [{ name: "chromium", dependencies: ["from-config"] }],
+			},
+			test: {
+				title:
+					"explicit empty direct dependencies are not overridden by config",
+				projectName: "chromium",
+				projectDependencies: [],
+			},
+		});
+
+		expect(getRootTestSpan().attributes).not.toHaveProperty(
+			ATTR_PROJECT_DEPENDENCIES,
+		);
+	});
+
+	it("omits project, tag, and annotation attributes when absent, empty, whitespace-only, or only internal", async () => {
 		await runReporterTest({
 			config: {
 				projects: [{ name: "", dependencies: ["setup"] }],
@@ -871,7 +906,7 @@ describe("PlaywrightOpentelemetryReporter - Project, Tag, and Annotation Metadat
 				projectName: "",
 				projectDependencies: [],
 				tags: [],
-				annotations: [],
+				annotations: [{ type: "   ", description: "ignored" }],
 			},
 			result: {
 				annotations: [
@@ -890,17 +925,60 @@ describe("PlaywrightOpentelemetryReporter - Project, Tag, and Annotation Metadat
 		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_ANNOTATIONS);
 	});
 
+	it("formats annotations with whitespace-only descriptions as type only", async () => {
+		await runReporterTest({
+			test: {
+				title: "whitespace description",
+				projectName: "chromium",
+			},
+			result: {
+				annotations: [{ type: "slow", description: "   " }],
+			},
+		});
+
+		expect(getRootTestSpan().attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"slow",
+		]);
+	});
+
 	it("handles synthetic minimal TestCase, FullConfig, and TestResult objects safely", async () => {
 		const reporter = new PlaywrightOpentelemetryReporter();
-		const config = buildConfig();
-		const testCase = buildTestCase({
+		const config = {
+			rootDir: "/Users/test/project/test-e2e",
+			version: DEFAULT_VERSION,
+		} as unknown as ReturnType<typeof buildConfig>;
+		const testCase = {
+			id: "synthetic-test",
 			title: "synthetic test",
-		});
-		const testResult = buildTestResult({ status: "passed" });
-		// Simulate a synthetic harness omitting result.annotations altogether.
-		delete (testResult as { annotations?: unknown }).annotations;
+			titlePath: () => ["", "", "synthetic.spec.ts", "synthetic test"],
+			expectedStatus: "passed",
+			parent: {
+				project: () => ({
+					outputDir: "reporter/test-results/unit-output/synthetic",
+					use: {
+						playwrightOpentelemetry: {
+							otlpEndpoint: { url: "http://localhost:4317/v1/traces" },
+						},
+					},
+				}),
+			},
+		} as unknown as ReturnType<typeof buildTestCase>;
+		const testResult = {
+			status: "passed",
+			retry: 0,
+			startTime: new Date("2025-11-06T10:00:00.000Z"),
+			duration: 100,
+			steps: [],
+			attachments: [
+				{
+					name: "trace",
+					contentType: "application/zip",
+					path: "/tmp/playwright-trace.zip",
+				},
+			],
+		} as unknown as TestResult;
 
-		const mockSuite = { allTests: () => [testCase] } as Suite;
+		const mockSuite = {} as Suite;
 		reporter.onBegin(config, mockSuite);
 		reporter.onTestBegin(testCase, testResult);
 		reporter.onTestEnd(testCase, testResult);
@@ -914,42 +992,63 @@ describe("PlaywrightOpentelemetryReporter - Project, Tag, and Annotation Metadat
 		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_ANNOTATIONS);
 	});
 
-	it("does not leak previous attempt annotations when merge-reports reuses test.annotations on a retry", async () => {
+	it("does not leak previous attempt annotations into a crashed retry in live runs or merge-reports", async () => {
 		const reporter = new PlaywrightOpentelemetryReporter();
 		const config = buildConfig();
 		const testCase = buildTestCase({
 			title: "retried test",
 			projectName: "chromium",
+			annotations: [{ type: "declared", description: "from test definition" }],
 		});
+
+		const mockSuite = { allTests: () => [testCase] } as Suite;
+		reporter.onBegin(config, mockSuite);
 
 		const attempt0 = buildTestResult({
 			status: "failed",
 			retry: 0,
-			annotations: [{ type: "attempt-only", description: "failed once" }],
+			annotations: [
+				{ type: "declared", description: "from test definition" },
+				{ type: "attempt-only", description: "failed once" },
+			],
 		});
+		// Live Playwright overwrites test.annotations with a shallow copy of attempt 0's annotations.
+		testCase.annotations = [...attempt0.annotations];
+		reporter.onTestEnd(testCase, attempt0);
+
+		// Retry 1 crashes before reporting worker annotations (result.annotations = []),
+		// while test.annotations still holds attempt 0's copy.
 		const attempt1 = buildTestResult({
-			status: "passed",
+			status: "failed",
 			retry: 1,
 			annotations: [],
 		});
-		// Simulate Playwright's TeleReceiver behavior in merge-reports: attempt 0
-		// assigns test.annotations = attempt0.annotations, and retry 1 has no
-		// annotations payload so test.annotations still points to attempt0.annotations.
-		testCase.results = [attempt0, attempt1];
-		testCase.annotations = attempt0.annotations;
-
-		const mockSuite = { allTests: () => [testCase] } as Suite;
-		reporter.onBegin(config, mockSuite);
-		reporter.onTestEnd(testCase, attempt0);
 		reporter.onTestEnd(testCase, attempt1);
+
+		// Also simulate merge-reports where test.annotations holds the exact array
+		// reference from attempt 0 on a subsequent retry.
+		const attempt2 = buildTestResult({
+			status: "passed",
+			retry: 2,
+			annotations: [],
+		});
+		testCase.annotations = attempt0.annotations;
+		reporter.onTestEnd(testCase, attempt2);
+
 		await reporter.onEnd({} as FullResult);
 
 		const [spans] = vi.mocked(sendSpans).mock.calls[0];
 		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
-		expect(testSpans).toHaveLength(2);
+		expect(testSpans).toHaveLength(3);
 		expect(testSpans[0].attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"declared: from test definition",
 			"attempt-only: failed once",
 		]);
-		expect(testSpans[1].attributes).not.toHaveProperty(ATTR_TEST_ANNOTATIONS);
+		expect(testSpans[1].attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"declared: from test definition",
+		]);
+		expect(testSpans[2].attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"declared: from test definition",
+		]);
 	});
 });

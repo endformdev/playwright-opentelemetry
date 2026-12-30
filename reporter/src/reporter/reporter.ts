@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type {
 	FullConfig,
+	FullProject,
 	FullResult,
 	Reporter,
 	Suite,
@@ -134,6 +135,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 	private pendingTraceArtifacts: PendingTraceArtifact[] = [];
 	private fixtureHandoffRoots = new Set<string>();
 	private projectDependenciesByName = new Map<string, string[]>();
+	private declaredTestAnnotations = new WeakMap<TestCase, string[]>();
 	private rootDir?: string;
 	private playwrightVersion?: string;
 	private warnedAboutVisibleWrapper = false;
@@ -141,12 +143,13 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 
 	constructor() {}
 
-	onBegin(config: FullConfig, _suite: Suite) {
+	onBegin(config: FullConfig, suite: Suite) {
 		this.rootDir = config.rootDir;
 		this.playwrightVersion = config.version;
 		this.projectDependenciesByName = collectProjectDependencies(
 			config.projects,
 		);
+		this.declaredTestAnnotations = collectDeclaredTestAnnotations(suite);
 
 		const projects = Array.isArray(config.projects) ? config.projects : [];
 		for (const project of projects) {
@@ -213,7 +216,11 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			? parseFixtureSpans(fixtureData.fixtureSpans, testId)
 			: [];
 
-		const testAnnotations = collectTestAnnotations(test, result);
+		const testAnnotations = collectTestAnnotations(
+			test,
+			result,
+			this.declaredTestAnnotations,
+		);
 
 		if (Array.isArray(result.annotations)) {
 			result.annotations.push({
@@ -241,7 +248,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		attributes["playwright.test.status"] = result.status;
 		attributes["playwright.test.describes"] = describes;
 
-		const project = test.parent?.project?.();
+		const project = test.parent.project();
 		const projectName = nonEmptyString(project?.name);
 		if (projectName) {
 			attributes[ATTR_PROJECT_NAME] = projectName;
@@ -256,7 +263,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			attributes[ATTR_PROJECT_DEPENDENCIES] = projectDependencies;
 		}
 
-		const testTags = collectTestTags(test.tags);
+		const testTags = uniqueNonEmptyStrings(test.tags);
 		if (testTags.length > 0) {
 			attributes[ATTR_TEST_TAGS] = testTags;
 		}
@@ -774,6 +781,12 @@ function nonEmptyString(value: unknown): string | undefined {
 	return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function nonBlankString(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim().length > 0
+		? value
+		: undefined;
+}
+
 function uniqueNonEmptyStrings(values: unknown): string[] {
 	if (!Array.isArray(values)) {
 		return [];
@@ -790,22 +803,25 @@ function uniqueNonEmptyStrings(values: unknown): string[] {
 	return unique;
 }
 
-function collectProjectDependencies(projects: unknown): Map<string, string[]> {
+/**
+ * Captures `FullConfig.projects` dependencies by project name in `onBegin` as a
+ * fallback for synthetic/sidecar harnesses where `test.parent.project()` omits
+ * `dependencies`.
+ */
+function collectProjectDependencies(
+	projects: readonly FullProject[] | undefined,
+): Map<string, string[]> {
 	const dependenciesByName = new Map<string, string[]>();
 	if (!Array.isArray(projects)) {
 		return dependenciesByName;
 	}
 
 	for (const project of projects) {
-		const name = nonEmptyString(
-			(project as { name?: unknown } | undefined)?.name,
-		);
+		const name = nonEmptyString(project?.name);
 		if (!name) {
 			continue;
 		}
-		const dependencies = uniqueNonEmptyStrings(
-			(project as { dependencies?: unknown } | undefined)?.dependencies,
-		);
+		const dependencies = uniqueNonEmptyStrings(project.dependencies);
 		if (dependencies.length === 0) {
 			continue;
 		}
@@ -822,15 +838,12 @@ function collectProjectDependencies(projects: unknown): Map<string, string[]> {
 }
 
 function resolveProjectDependencies(
-	project: unknown,
+	project: FullProject | undefined,
 	projectName: string | undefined,
 	dependenciesByName: Map<string, string[]>,
 ): string[] {
-	const direct = uniqueNonEmptyStrings(
-		(project as { dependencies?: unknown } | undefined)?.dependencies,
-	);
-	if (direct.length > 0) {
-		return direct;
+	if (Array.isArray(project?.dependencies)) {
+		return uniqueNonEmptyStrings(project.dependencies);
 	}
 
 	const fromConfig = projectName
@@ -839,39 +852,40 @@ function resolveProjectDependencies(
 	return fromConfig ? [...fromConfig] : [];
 }
 
-function collectTestTags(tags: unknown): string[] {
-	return uniqueNonEmptyStrings(tags);
+/**
+ * Snapshots each test's declared annotations in `onBegin` before Playwright
+ * overwrites `test.annotations` with attempt-specific `result.annotations`.
+ */
+function collectDeclaredTestAnnotations(
+	suite: Suite | undefined,
+): WeakMap<TestCase, string[]> {
+	const declared = new WeakMap<TestCase, string[]>();
+	if (typeof suite?.allTests !== "function") {
+		return declared;
+	}
+
+	for (const test of suite.allTests()) {
+		declared.set(test, formatAnnotations(test.annotations));
+	}
+	return declared;
 }
 
-function collectTestAnnotations(test: TestCase, result: TestResult): string[] {
-	const resultAnnotations = Array.isArray(result.annotations)
-		? result.annotations
-		: [];
-	// In `merge-reports`, `test.annotations` keeps a previous attempt's array
-	// reference when a later retry has no annotations of its own.
-	const hasStaleTestAnnotations =
-		Array.isArray(test.results) &&
-		test.results.some(
-			(previousResult) =>
-				previousResult !== result &&
-				previousResult.annotations === test.annotations,
-		);
-	const testAnnotations =
-		!hasStaleTestAnnotations && Array.isArray(test.annotations)
-			? test.annotations
-			: [];
+function formatAnnotations(annotations: unknown): string[] {
+	if (!Array.isArray(annotations)) {
+		return [];
+	}
 
 	const seen = new Set<string>();
 	const formatted: string[] = [];
-	for (const annotation of [...testAnnotations, ...resultAnnotations]) {
+	for (const annotation of annotations) {
 		if (!isRecord(annotation)) {
 			continue;
 		}
-		const type = nonEmptyString(annotation.type);
+		const type = nonBlankString(annotation.type);
 		if (!type || INTERNAL_ANNOTATION_TYPES.has(type)) {
 			continue;
 		}
-		const description = nonEmptyString(annotation.description);
+		const description = nonBlankString(annotation.description);
 		const entry = description ? `${type}: ${description}` : type;
 		if (!seen.has(entry)) {
 			seen.add(entry);
@@ -879,6 +893,22 @@ function collectTestAnnotations(test: TestCase, result: TestResult): string[] {
 		}
 	}
 	return formatted;
+}
+
+function collectTestAnnotations(
+	test: TestCase,
+	result: TestResult,
+	declaredTestAnnotations: WeakMap<TestCase, string[]>,
+): string[] {
+	// Prefer the declared annotations snapshotted in `onBegin` so an earlier
+	// attempt's runtime annotations never leak into a crashed or empty retry.
+	const baseAnnotations = declaredTestAnnotations.has(test)
+		? declaredTestAnnotations.get(test)!
+		: formatAnnotations(test.annotations);
+	return uniqueNonEmptyStrings([
+		...baseAnnotations,
+		...formatAnnotations(result.annotations),
+	]);
 }
 
 function getProjectPlaywrightOpentelemetryConfig(

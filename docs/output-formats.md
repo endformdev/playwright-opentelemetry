@@ -32,6 +32,8 @@ The trace viewer can also load traces from a trace-specific API base URL, for ex
 
 Reporter step spans in Before Hooks carry `playwright.test.phase: "before"`; spans in After Hooks and Worker Cleanup carry `playwright.test.phase: "after"`. This custom attribute is inherited by nested hooks, fixtures, and steps. Test-body steps and the root test span omit it.
 
-The trace viewer derives base test information from the root `playwright.test` span attributes, including `test.case.title`, `playwright.test.describes`, `playwright.test.status`, `code.file.path`, and `code.line.number`. When present, the root `playwright.test` span also carries `playwright.project.name`, `playwright.project.dependencies`, `playwright.test.tags`, and `playwright.test.annotations` (formatted as `type: description` or `type`, excluding internal trace annotations).
+The trace viewer derives base test information from the root `playwright.test` span attributes, including `test.case.title`, `playwright.test.describes`, `playwright.test.status`, `code.file.path`, and `code.line.number`.
+
+When present, the reporter also emits `playwright.project.name`, `playwright.project.dependencies`, `playwright.test.tags`, and `playwright.test.annotations` (formatted as `type: description` or `type`, excluding internal trace annotations) on the root `playwright.test` span.
 
 To serve this API from your own storage, see [Deploy your own Trace API](deploy-the-trace-api.md).
