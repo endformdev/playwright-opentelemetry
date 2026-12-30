@@ -98,6 +98,7 @@ export interface FixtureStepNode {
 	title: string;
 	category: string;
 	group?: string;
+	hasError?: boolean;
 	location?: { file?: string; line?: number; column?: number };
 	steps?: readonly FixtureStepNode[];
 }
@@ -168,7 +169,12 @@ export function analyzeFixtureSteps(
 	const walkNestedHook = (hookNode: FixtureStepNode) => {
 		const hookOccurrences = new Map<
 			string,
-			{ name: string; locationKey: string; count: number }
+			{
+				name: string;
+				locationKey: string;
+				count: number;
+				hasSetupError: boolean;
+			}
 		>();
 		const collect = (node: FixtureStepNode) => {
 			if (node.category === "fixture") {
@@ -180,7 +186,11 @@ export function analyzeFixtureSteps(
 					if (existing) {
 						existing.count += 1;
 					} else {
-						hookOccurrences.set(key, { ...extracted, count: 1 });
+						hookOccurrences.set(key, {
+							...extracted,
+							count: 1,
+							hasSetupError: node.hasError === true,
+						});
 					}
 				}
 			}
@@ -191,8 +201,13 @@ export function analyzeFixtureSteps(
 		for (const child of hookNode.steps ?? []) {
 			collect(child);
 		}
-		for (const { name, locationKey, count } of hookOccurrences.values()) {
-			if (count % 2 === 1) {
+		for (const {
+			name,
+			locationKey,
+			count,
+			hasSetupError,
+		} of hookOccurrences.values()) {
+			if (count % 2 === 1 && !hasSetupError) {
 				adjust(name, locationKey, 1, false);
 			}
 		}
@@ -206,7 +221,11 @@ export function analyzeFixtureSteps(
 		if (node.category === "fixture") {
 			const extracted = extractVisibleFixtureNode(node);
 			if (extracted) {
-				adjust(extracted.name, extracted.locationKey, delta, inWorkerCleanup);
+				if (delta < 0 || !node.hasError) {
+					adjust(extracted.name, extracted.locationKey, delta, inWorkerCleanup);
+				} else if (!inWorkerCleanup) {
+					nonCleanupFixtureNames.add(extracted.name);
+				}
 			}
 		}
 		for (const child of node.steps ?? []) {

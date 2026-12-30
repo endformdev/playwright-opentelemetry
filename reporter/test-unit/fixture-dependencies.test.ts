@@ -1831,4 +1831,124 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 			ATTR_WORKER_REUSED_FIXTURES,
 		);
 	});
+
+	it("excludes failed worker fixture setup steps from survivingFixtures", () => {
+		const analysis = analyzeFixtureSteps([
+			{
+				title: "Before Hooks",
+				category: "hook",
+				steps: [
+					{
+						title: 'Fixture "brokenWorkerSeed"',
+						category: "fixture",
+						hasError: true,
+						location: { file: "/app/fixtures.ts", line: 10, column: 1 },
+					},
+				],
+			},
+			{ title: "After Hooks", category: "hook", steps: [] },
+		]);
+
+		expect(analysis.survivingFixtures).toEqual([]);
+	});
+
+	it("does not let a statically skipped test mark a new describe suite active before its beforeAll runs", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const outputDir = temporaryOutputDir();
+		const file = "/tests/skip-first.spec.ts";
+		const fileSuite = makeSuite("file", "skip-first.spec.ts", {
+			location: { file, line: 1 },
+			outputDir,
+		});
+		const describeA = makeSuite("describe", "Suite A", {
+			parent: fileSuite,
+			location: { file, line: 5 },
+		});
+		reporter.onBegin(buildConfig({ outputDir }), {
+			allTests: () => [],
+		} as never);
+
+		const runHandoff = (
+			test: TestCase,
+			index: number,
+			startMs: number,
+			executedBeforeAllHooks: FixtureDependenciesHandoff["executedBeforeAllHooks"],
+		) => {
+			const result = buildTestResult({
+				startTime: new Date(startMs),
+				duration: 100,
+				attachments: [
+					retainedTraceAttachment(),
+					{
+						name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+						contentType: "application/json",
+						body: Buffer.from(
+							JSON.stringify({
+								workerId: "w-skip-first",
+								declaredFixtures: [],
+								reusedWorkerFixtures: [],
+								executedBeforeAllHooks,
+								workerTestIndex: index,
+								workerStepInspectionAvailable: true,
+							}),
+						),
+					},
+				],
+			});
+			Object.assign(result, { workerIndex: 0 });
+			reporter.onTestEnd(test, result);
+		};
+
+		// 0: top-level test warms worker
+		runHandoff(
+			makeTestInSuite("t0", "top", fileSuite, 2),
+			0,
+			1_700_000_000_000,
+			[],
+		);
+
+		// 1: statically skipped first test in Suite A (no handoff, no Before Hooks)
+		const skippedResult = buildTestResult({
+			status: "skipped",
+			startTime: new Date(1_700_000_001_000),
+			duration: 0,
+			steps: [],
+			attachments: [],
+		});
+		Object.assign(skippedResult, { workerIndex: 0 });
+		reporter.onTestEnd(
+			makeTestInSuite("t1", "skipped in A", describeA, 8, "skipped"),
+			skippedResult,
+		);
+
+		// 2: first runnable test in Suite A runs Suite A's beforeAll
+		runHandoff(
+			makeTestInSuite("t2", "first runnable in A", describeA, 12),
+			1,
+			1_700_000_002_000,
+			[{ title: "seed A", location: { file, line: 6, column: 2 } }],
+		);
+
+		// 3: second runnable test in Suite A must report reusing "seed A"
+		runHandoff(
+			makeTestInSuite("t3", "second runnable in A", describeA, 16),
+			2,
+			1_700_000_003_000,
+			[],
+		);
+
+		await reporter.onEnd({} as never);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const byTitle = new Map(
+			spans
+				.filter((span) => span.name === TEST_SPAN_NAME)
+				.map((span) => [String(span.attributes["test.case.title"]), span]),
+		);
+		expect(
+			byTitle.get("second runnable in A")!.attributes[
+				ATTR_WORKER_REUSED_BEFORE_ALL
+			],
+		).toEqual(["seed A"]);
+	});
 });

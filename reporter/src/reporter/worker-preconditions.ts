@@ -66,6 +66,23 @@ export class ReporterWorkerPreconditionTracker {
 		this.suitesByTestId.set(test.id, suites);
 
 		const steps = result.steps ?? [];
+		// A statically skipped test never runs `Before Hooks` (or `beforeAll`),
+		// so don't let it mark newly entered suites as active or advance worker state.
+		if (
+			result.status === "skipped" &&
+			!handoff &&
+			!steps.some(
+				(step) => step.category === "hook" && step.title === "Before Hooks",
+			)
+		) {
+			return {
+				declaredFixtures: undefined,
+				reusedWorkerFixtures: [],
+				reusedBeforeAllHooks: [],
+				workerTestIndex: undefined,
+			};
+		}
+
 		const stepAnalysis = analyzeFixtureSteps(toReporterStepNodes(steps));
 
 		const hasWorkerIndex =
@@ -517,6 +534,7 @@ function toReporterStepNodes(steps: readonly TestStep[]): FixtureStepNode[] {
 	return steps.map((step) => ({
 		title: step.title,
 		category: step.category,
+		hasError: step.error !== undefined,
 		location: step.location
 			? {
 					file: step.location.file,

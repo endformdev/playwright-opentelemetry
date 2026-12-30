@@ -339,6 +339,7 @@ function toFixtureStepNodes(steps: readonly unknown[]): FixtureStepNode[] {
 			title: step.title,
 			category: step.category,
 			group: step.group,
+			hasError: step.error !== undefined,
 			location: frame
 				? { file: frame.file, line: frame.line, column: frame.column }
 				: undefined,
