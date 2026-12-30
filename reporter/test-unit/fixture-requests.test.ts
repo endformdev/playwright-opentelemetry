@@ -1377,6 +1377,7 @@ function createTraceContext(): TestTraceContext {
 		rootSpanId: generateSpanId(),
 		spans: [],
 		requestContexts: new WeakMap(),
+		testFetches: [],
 		addSpan(span) {
 			this.spans.push(span);
 		},

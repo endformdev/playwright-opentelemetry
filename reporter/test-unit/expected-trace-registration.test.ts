@@ -165,6 +165,7 @@ function traceContext(): TestTraceContext {
 		rootSpanId: "0123456789abcdef",
 		spans: [],
 		requestContexts: new WeakMap(),
+		testFetches: [],
 		addSpan() {},
 	};
 }

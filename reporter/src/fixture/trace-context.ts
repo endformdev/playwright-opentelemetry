@@ -1,5 +1,6 @@
 import type { TestInfo } from "@playwright/test";
 import type { PlaywrightTraceOption } from "../shared/playwright-trace";
+import type { CapturedTestFetch } from "../shared/test-fetches";
 import {
 	generateSpanId,
 	generateTraceId,
@@ -72,6 +73,8 @@ export interface NetworkRequestTraceContext {
 export interface TestTraceContext extends PlaywrightOtelTraceContextAttachment {
 	spans: FixtureSpan[];
 	requestContexts: WeakMap<object, NetworkRequestTraceContext>;
+	/** Node `globalThis.fetch` calls captured during this test attempt. */
+	testFetches: CapturedTestFetch[];
 	addSpan(span: FixtureSpan): void;
 }
 
@@ -101,6 +104,7 @@ export async function createTestTraceContext(
 		...ids,
 		spans: [],
 		requestContexts: new WeakMap<object, NetworkRequestTraceContext>(),
+		testFetches: [],
 		addSpan(span) {
 			this.spans.push(span);
 		},

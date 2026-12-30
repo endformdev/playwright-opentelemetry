@@ -42,11 +42,17 @@ import {
 	parseApiRequestsHandoff,
 } from "../shared/api-requests";
 import {
+	type CapturedTestFetch,
+	parseTestFetchesHandoff,
+	TEST_FETCHES_ATTACHMENT_NAME,
+} from "../shared/test-fetches";
+import {
 	API_REQUESTS_HANDOFF_FILE,
 	FIXTURE_SPANS_HANDOFF_FILE,
 	fixtureHandoffDir,
 	fixtureHandoffRoot,
 	SCREENSHOTS_HANDOFF_FILE,
+	TEST_FETCHES_HANDOFF_FILE,
 	TRACE_CONTEXT_HANDOFF_FILE,
 } from "../shared/fixture-handoff";
 import { supportsScreencastScreenshots } from "../shared/screencast-screenshots";
@@ -80,6 +86,11 @@ import {
 	apiRequestStepCall,
 	isApiRequestWrapperFile,
 } from "./api-request-matcher";
+import {
+	isEnclosingStepCategory,
+	type StepWindow,
+	testFetchSpan,
+} from "./test-fetch-matcher";
 import { extractScreenshotsFromPlaywrightTrace } from "./legacy/trace-zip-screenshots";
 import { sendSpans } from "./sender";
 import { createTraceZipBlob, writeTraceZip } from "./trace-zip-builder";
@@ -241,6 +252,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		// start in the same millisecond, like back-to-back assertions, are not
 		// duplicates.
 		const stepSpans: Span[] = [];
+		const enclosingSteps: StepWindow[] = [];
 		const apiRequests = new ApiRequestMatcher(
 			parseApiRequests(fixtureData.apiRequests, testId),
 			this.rootDir,
@@ -252,13 +264,25 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				traceId,
 				[],
 				stepSpans,
+				enclosingSteps,
 				apiRequests,
+				0,
 			);
 		}
 		// Calls no step reported still happened: keep them, under the test.
 		for (const request of apiRequests.unmatched()) {
 			stepSpans.push(
 				unmatchedApiRequestSpan(request, { traceId, parentSpanId: testSpanId }),
+			);
+		}
+		for (const testFetch of parseTestFetches(fixtureData.testFetches, testId)) {
+			stepSpans.push(
+				testFetchSpan(testFetch, {
+					traceId,
+					rootSpanId: testSpanId,
+					steps: enclosingSteps,
+					relativeFile: (file) => this.relativeFile(file),
+				}),
 			);
 		}
 		if (apiRequests.wrapperWasVisible && !this.warnedAboutVisibleWrapper) {
@@ -420,6 +444,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			traceContext: attachment(TRACE_CONTEXT_ATTACHMENT_NAME)?.body,
 			fixtureSpans: attachment(FIXTURE_SPANS_ATTACHMENT_NAME)?.body,
 			apiRequests: attachment(API_REQUESTS_ATTACHMENT_NAME)?.body,
+			testFetches: attachment(TEST_FETCHES_ATTACHMENT_NAME)?.body,
 			screenshotsZip: screenshotsAttachmentPath
 				? readFixtureFile(screenshotsAttachmentPath, { required: true })
 				: undefined,
@@ -442,6 +467,9 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				apiRequests:
 					attached.apiRequests ??
 					readFixtureFile(path.join(dir, API_REQUESTS_HANDOFF_FILE)),
+				testFetches:
+					attached.testFetches ??
+					readFixtureFile(path.join(dir, TEST_FETCHES_HANDOFF_FILE)),
 				screenshotsZip:
 					attached.screenshotsZip ??
 					readFixtureFile(path.join(dir, SCREENSHOTS_HANDOFF_FILE)),
@@ -501,7 +529,9 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		traceId: string,
 		parentTitlePath: string[],
 		stepSpans: Span[],
+		enclosingSteps: StepWindow[],
 		apiRequests: ApiRequestMatcher,
+		depth: number,
 		inheritedPhase?: "before" | "after",
 	) {
 		// Playwright groups hook and fixture work into these lifecycle steps.
@@ -527,7 +557,9 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 					traceId,
 					parentTitlePath,
 					stepSpans,
+					enclosingSteps,
 					apiRequests,
+					depth,
 					phase,
 				);
 			}
@@ -609,6 +641,18 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		}
 
 		stepSpans.push(stepSpan);
+		if (isEnclosingStepCategory(step.category)) {
+			enclosingSteps.push({
+				spanId: stepSpan.spanId,
+				parentSpanId:
+					parentSpanId === stepSpan.spanId ? undefined : parentSpanId,
+				phase,
+				startMs: stepSpan.startTime.getTime(),
+				endMs: stepSpan.endTime.getTime(),
+				depth,
+				order: enclosingSteps.length,
+			});
+		}
 
 		// Recursively process nested steps
 		for (const childStep of step.steps ?? []) {
@@ -618,7 +662,9 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				traceId,
 				currentTitlePath,
 				stepSpans,
+				enclosingSteps,
 				apiRequests,
+				depth + 1,
 				phase,
 			);
 		}
@@ -801,6 +847,7 @@ type FixtureData = {
 	traceContext?: Buffer;
 	fixtureSpans?: Buffer;
 	apiRequests?: Buffer;
+	testFetches?: Buffer;
 	screenshotsZip?: Buffer<ArrayBuffer>;
 };
 
@@ -1063,6 +1110,23 @@ function parseApiRequests(
 	} catch (error) {
 		console.warn(
 			`Ignoring invalid ${API_REQUESTS_ATTACHMENT_NAME} for test ${testId}: ${errorMessage(error)}`,
+		);
+		return [];
+	}
+}
+
+function parseTestFetches(
+	body: Buffer | undefined,
+	testId: string,
+): CapturedTestFetch[] {
+	if (!body) {
+		return [];
+	}
+	try {
+		return parseTestFetchesHandoff(body.toString("utf-8"));
+	} catch (error) {
+		console.warn(
+			`Ignoring invalid ${TEST_FETCHES_ATTACHMENT_NAME} for test ${testId}: ${errorMessage(error)}`,
 		);
 		return [];
 	}

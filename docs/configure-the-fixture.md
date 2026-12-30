@@ -60,7 +60,7 @@ test("places an order", async () => {
 ```
 
 - Outside an active test trace, `withSpan` runs the callback with a no-op span handle and returns its result.
-- Nested `withSpan` calls and captured `fetch` calls inside `withSpan` (when `captureFetch` is enabled) become children of the enclosing custom span. Top-level custom spans attach to the test root span (not an enclosing `test.step`, because step spans are created in the reporter process).
+- Nested `withSpan` calls and captured `fetch` calls inside `withSpan` (when `captureFetch` is enabled) become children of the enclosing custom span. Top-level custom spans attach to the test root span (not an enclosing `test.step`, because custom spans are exported directly from the worker rather than matched against reporter step spans); `fetch` calls inside a custom span still inherit `playwright.test.phase` when made during Before Hooks or After Hooks.
 - Any custom span still open when a test ends or times out is finalized with an error status before fixture spans are flushed.
 
 ### Zero-dependency library integration

@@ -30,7 +30,7 @@ The trace viewer can also load traces from a trace-specific API base URL, for ex
   - Returns `404` when the trace does not exist
 - `GET {baseUrl}/screenshots.zip` - ZIP containing root `manifest.json`, optional `actions.json`, and `screenshots/*`, or `404` when there are no screenshots
 
-Reporter step spans in Before Hooks carry `playwright.test.phase: "before"`; spans in After Hooks and Worker Cleanup carry `playwright.test.phase: "after"`. This custom attribute is inherited by nested hooks, fixtures, and steps. Test-body steps and the root test span omit it.
+Reporter step spans in Before Hooks carry `playwright.test.phase: "before"`; spans in After Hooks and Worker Cleanup carry `playwright.test.phase: "after"`. This custom attribute is inherited by nested hooks, fixtures, steps, and Node `fetch` spans captured during Before Hooks or After Hooks. Captured Node `fetch` spans include call-site `code.file.path`, `code.line.number`, and `code.column.number`, and are parented under their enclosing hook, fixture, or `test.step` span by timestamp (unless inside `withSpan`, which remains their parent). When timing is ambiguous—such as concurrent sibling `test.step` blocks or zero-millisecond fetches on a step boundary—the span falls back to the lowest common enclosing step or the root test span; a bare test-body `fetch` running concurrently alongside a single `test.step` may still be attributed to that overlapping step. Test-body steps, test-body `fetch` spans, and the root test span omit `playwright.test.phase`.
 
 The trace viewer derives base test information from the root `playwright.test` span attributes, including `test.case.title`, `playwright.test.describes`, `playwright.test.status`, `code.file.path`, and `code.line.number`.
 
