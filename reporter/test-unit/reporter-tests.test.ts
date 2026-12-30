@@ -7,12 +7,23 @@ import {
 	ATTR_TEST_CASE_TITLE,
 } from "../src/reporter/otel-attributes";
 import {
+	ATTR_PROJECT_DEPENDENCIES,
+	ATTR_PROJECT_NAME,
+	ATTR_TEST_ANNOTATIONS,
+	ATTR_TEST_TAGS,
 	TEST_SPAN_NAME,
 	TEST_STEP_SPAN_NAME,
 } from "../src/reporter/reporter-attributes";
+import { buildOtlpRequest, type Span } from "../src/shared/otel";
 import {
+	buildConfig,
+	buildTestCase,
+	buildTestResult,
 	DEFAULT_VERSION,
+	PlaywrightOpentelemetryReporter,
 	runReporterTest,
+	type FullResult,
+	type Suite,
 	type TestResult,
 } from "./reporter-harness";
 
@@ -722,5 +733,322 @@ describe("PlaywrightOpentelemetryReporter - Span Timing Encapsulation", () => {
 		// Test span should use original timing
 		expect(testSpan.startTime).toEqual(new Date("2025-11-06T10:00:00.000Z"));
 		expect(testSpan.endTime).toEqual(new Date("2025-11-06T10:00:00.500Z"));
+	});
+});
+
+describe("PlaywrightOpentelemetryReporter - Project, Tag, and Annotation Metadata", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	function getRootTestSpan(): Span {
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const testSpan = spans.find((span) => span.name === TEST_SPAN_NAME);
+		expect(testSpan).toBeDefined();
+		return testSpan!;
+	}
+
+	it("emits project name, project dependencies, deduplicated tags, and formatted user annotations", async () => {
+		const { testResult } = await runReporterTest({
+			test: {
+				title: "checkout flow",
+				projectName: "chromium",
+				projectDependencies: ["setup", "auth", "setup"],
+				tags: ["@billing", "@smoke", "@billing", ""],
+				annotations: [
+					{ type: "epic", description: "checkout" },
+					{ type: "slow" },
+				],
+			},
+			result: {
+				annotations: [
+					{ type: "epic", description: "checkout" },
+					{ type: "issue", description: "https://example.com/issues/123" },
+					{ type: "flaky", description: "" },
+					{
+						type: "playwrightOpentelemetryTraceId",
+						description: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					},
+					{
+						type: "endformTestAttemptOtelTraceURL",
+						description: "https://endform.dev/trace/123",
+					},
+				],
+			},
+		});
+
+		const testSpan = getRootTestSpan();
+		expect(testSpan.attributes[ATTR_PROJECT_NAME]).toBe("chromium");
+		expect(testSpan.attributes[ATTR_PROJECT_DEPENDENCIES]).toEqual([
+			"setup",
+			"auth",
+		]);
+		expect(testSpan.attributes[ATTR_TEST_TAGS]).toEqual(["@billing", "@smoke"]);
+		expect(testSpan.attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"epic: checkout",
+			"slow",
+			"issue: https://example.com/issues/123",
+			"flaky",
+		]);
+
+		// Downstream reporters still receive the trace ID annotation on result.annotations.
+		expect(testResult.annotations).toContainEqual({
+			type: "playwrightOpentelemetryTraceId",
+			description: testSpan.traceId,
+		});
+
+		// Verify OTLP serialization uses valid stringValue / arrayValue types.
+		const otlp = buildOtlpRequest([testSpan], DEFAULT_VERSION);
+		const otlpAttributes =
+			otlp.resourceSpans[0].scopeSpans[0].spans[0].attributes;
+		expect(otlpAttributes).toEqual(
+			expect.arrayContaining([
+				{ key: ATTR_PROJECT_NAME, value: { stringValue: "chromium" } },
+				{
+					key: ATTR_PROJECT_DEPENDENCIES,
+					value: {
+						arrayValue: {
+							values: [{ stringValue: "setup" }, { stringValue: "auth" }],
+						},
+					},
+				},
+				{
+					key: ATTR_TEST_TAGS,
+					value: {
+						arrayValue: {
+							values: [{ stringValue: "@billing" }, { stringValue: "@smoke" }],
+						},
+					},
+				},
+				{
+					key: ATTR_TEST_ANNOTATIONS,
+					value: {
+						arrayValue: {
+							values: [
+								{ stringValue: "epic: checkout" },
+								{ stringValue: "slow" },
+								{ stringValue: "issue: https://example.com/issues/123" },
+								{ stringValue: "flaky" },
+							],
+						},
+					},
+				},
+			]),
+		);
+	});
+
+	it("resolves project dependencies from FullConfig.projects captured in onBegin when missing on test.parent.project()", async () => {
+		await runReporterTest({
+			config: {
+				projects: [
+					{ name: "setup", dependencies: [] },
+					{ name: "chromium", dependencies: ["setup"] },
+					// Sharded merge-reports can contain multiple project entries with the same name.
+					{ name: "chromium", dependencies: ["setup", "seed-db"] },
+				],
+			},
+			test: {
+				title: "uses config project dependencies",
+				projectName: "chromium",
+			},
+		});
+
+		const testSpan = getRootTestSpan();
+		expect(testSpan.attributes[ATTR_PROJECT_NAME]).toBe("chromium");
+		expect(testSpan.attributes[ATTR_PROJECT_DEPENDENCIES]).toEqual([
+			"setup",
+			"seed-db",
+		]);
+	});
+
+	it("prefers direct test.parent.project().dependencies over FullConfig.projects when present (including explicit empty)", async () => {
+		await runReporterTest({
+			config: {
+				projects: [{ name: "chromium", dependencies: ["from-config"] }],
+			},
+			test: {
+				title: "direct non-empty dependencies take precedence",
+				projectName: "chromium",
+				projectDependencies: ["from-project"],
+			},
+		});
+
+		expect(getRootTestSpan().attributes[ATTR_PROJECT_DEPENDENCIES]).toEqual([
+			"from-project",
+		]);
+
+		vi.clearAllMocks();
+
+		await runReporterTest({
+			config: {
+				projects: [{ name: "chromium", dependencies: ["from-config"] }],
+			},
+			test: {
+				title:
+					"explicit empty direct dependencies are not overridden by config",
+				projectName: "chromium",
+				projectDependencies: [],
+			},
+		});
+
+		expect(getRootTestSpan().attributes).not.toHaveProperty(
+			ATTR_PROJECT_DEPENDENCIES,
+		);
+	});
+
+	it("omits project, tag, and annotation attributes when absent, empty, whitespace-only, or only internal", async () => {
+		await runReporterTest({
+			config: {
+				projects: [{ name: "", dependencies: ["setup"] }],
+			},
+			test: {
+				title: "minimal metadata",
+				projectName: "",
+				projectDependencies: [],
+				tags: [],
+				annotations: [{ type: "   ", description: "ignored" }],
+			},
+			result: {
+				annotations: [
+					{
+						type: "endformTestAttemptOtelTraceURL",
+						description: "https://endform.dev/trace/only-internal",
+					},
+				],
+			},
+		});
+
+		const testSpan = getRootTestSpan();
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_PROJECT_NAME);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_PROJECT_DEPENDENCIES);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_TAGS);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_ANNOTATIONS);
+	});
+
+	it("formats annotations with whitespace-only descriptions as type only", async () => {
+		await runReporterTest({
+			test: {
+				title: "whitespace description",
+				projectName: "chromium",
+			},
+			result: {
+				annotations: [{ type: "slow", description: "   " }],
+			},
+		});
+
+		expect(getRootTestSpan().attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"slow",
+		]);
+	});
+
+	it("handles synthetic minimal TestCase, FullConfig, and TestResult objects safely", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const config = {
+			rootDir: "/Users/test/project/test-e2e",
+			version: DEFAULT_VERSION,
+		} as unknown as ReturnType<typeof buildConfig>;
+		const testCase = {
+			id: "synthetic-test",
+			title: "synthetic test",
+			titlePath: () => ["", "", "synthetic.spec.ts", "synthetic test"],
+			expectedStatus: "passed",
+			parent: {
+				project: () => ({
+					outputDir: "reporter/test-results/unit-output/synthetic",
+					use: {
+						playwrightOpentelemetry: {
+							otlpEndpoint: { url: "http://localhost:4317/v1/traces" },
+						},
+					},
+				}),
+			},
+		} as unknown as ReturnType<typeof buildTestCase>;
+		const testResult = {
+			status: "passed",
+			retry: 0,
+			startTime: new Date("2025-11-06T10:00:00.000Z"),
+			duration: 100,
+			steps: [],
+			attachments: [
+				{
+					name: "trace",
+					contentType: "application/zip",
+					path: "/tmp/playwright-trace.zip",
+				},
+			],
+		} as unknown as TestResult;
+
+		const mockSuite = {} as Suite;
+		reporter.onBegin(config, mockSuite);
+		reporter.onTestBegin(testCase, testResult);
+		reporter.onTestEnd(testCase, testResult);
+		await reporter.onEnd({} as FullResult);
+
+		expect(sendSpans).toHaveBeenCalledTimes(1);
+		const testSpan = getRootTestSpan();
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_PROJECT_NAME);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_PROJECT_DEPENDENCIES);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_TAGS);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_ANNOTATIONS);
+	});
+
+	it("does not leak previous attempt annotations into a crashed retry in live runs or merge-reports", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const config = buildConfig();
+		const testCase = buildTestCase({
+			title: "retried test",
+			projectName: "chromium",
+			annotations: [{ type: "declared", description: "from test definition" }],
+		});
+
+		const mockSuite = { allTests: () => [testCase] } as Suite;
+		reporter.onBegin(config, mockSuite);
+
+		const attempt0 = buildTestResult({
+			status: "failed",
+			retry: 0,
+			annotations: [
+				{ type: "declared", description: "from test definition" },
+				{ type: "attempt-only", description: "failed once" },
+			],
+		});
+		// Live Playwright overwrites test.annotations with a shallow copy of attempt 0's annotations.
+		testCase.annotations = [...attempt0.annotations];
+		reporter.onTestEnd(testCase, attempt0);
+
+		// Retry 1 crashes before reporting worker annotations (result.annotations = []),
+		// while test.annotations still holds attempt 0's copy.
+		const attempt1 = buildTestResult({
+			status: "failed",
+			retry: 1,
+			annotations: [],
+		});
+		reporter.onTestEnd(testCase, attempt1);
+
+		// Also simulate merge-reports where test.annotations holds the exact array
+		// reference from attempt 0 on a subsequent retry.
+		const attempt2 = buildTestResult({
+			status: "passed",
+			retry: 2,
+			annotations: [],
+		});
+		testCase.annotations = attempt0.annotations;
+		reporter.onTestEnd(testCase, attempt2);
+
+		await reporter.onEnd({} as FullResult);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
+		expect(testSpans).toHaveLength(3);
+		expect(testSpans[0].attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"declared: from test definition",
+			"attempt-only: failed once",
+		]);
+		expect(testSpans[1].attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"declared: from test definition",
+		]);
+		expect(testSpans[2].attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"declared: from test definition",
+		]);
 	});
 });

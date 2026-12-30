@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type {
 	FullConfig,
+	FullProject,
 	FullResult,
 	Reporter,
 	Suite,
@@ -65,12 +66,16 @@ import {
 	ATTR_TEST_CASE_TITLE,
 } from "./otel-attributes";
 import {
+	ATTR_PROJECT_DEPENDENCIES,
+	ATTR_PROJECT_NAME,
+	ATTR_TEST_ANNOTATIONS,
 	ATTR_TEST_PHASE,
 	ATTR_TEST_STEP_CATEGORY,
 	ATTR_TEST_STEP_NAME,
 	ATTR_TEST_STEP_PARAM_PREFIX,
 	ATTR_TEST_STEP_SUBTITLE,
 	ATTR_TEST_STEP_TITLE,
+	ATTR_TEST_TAGS,
 	TEST_SPAN_NAME,
 	TEST_STEP_SPAN_NAME,
 } from "./reporter-attributes";
@@ -129,6 +134,8 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 	private spanBatches: SpanBatch[] = [];
 	private pendingTraceArtifacts: PendingTraceArtifact[] = [];
 	private fixtureHandoffRoots = new Set<string>();
+	private projectDependenciesByName = new Map<string, string[]>();
+	private declaredTestAnnotations = new WeakMap<TestCase, string[]>();
 	private rootDir?: string;
 	private playwrightVersion?: string;
 	private warnedAboutVisibleWrapper = false;
@@ -136,9 +143,13 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 
 	constructor() {}
 
-	onBegin(config: FullConfig, _suite: Suite) {
+	onBegin(config: FullConfig, suite: Suite) {
 		this.rootDir = config.rootDir;
 		this.playwrightVersion = config.version;
+		this.projectDependenciesByName = collectProjectDependencies(
+			config.projects,
+		);
+		this.declaredTestAnnotations = collectDeclaredTestAnnotations(suite);
 
 		const projects = Array.isArray(config.projects) ? config.projects : [];
 		for (const project of projects) {
@@ -205,10 +216,18 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			? parseFixtureSpans(fixtureData.fixtureSpans, testId)
 			: [];
 
-		result.annotations.push({
-			type: "playwrightOpentelemetryTraceId",
-			description: traceId,
-		});
+		const testAnnotations = collectTestAnnotations(
+			test,
+			result,
+			this.declaredTestAnnotations,
+		);
+
+		if (Array.isArray(result.annotations)) {
+			result.annotations.push({
+				type: PLAYWRIGHT_OPENTELEMETRY_TRACE_ID_ANNOTATION,
+				description: traceId,
+			});
+		}
 
 		const attributes: Record<string, string | number | boolean | string[]> = {};
 
@@ -228,6 +247,30 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			result.status === "passed" ? "pass" : "fail";
 		attributes["playwright.test.status"] = result.status;
 		attributes["playwright.test.describes"] = describes;
+
+		const project = test.parent.project();
+		const projectName = nonEmptyString(project?.name);
+		if (projectName) {
+			attributes[ATTR_PROJECT_NAME] = projectName;
+		}
+
+		const projectDependencies = resolveProjectDependencies(
+			project,
+			projectName,
+			this.projectDependenciesByName,
+		);
+		if (projectDependencies.length > 0) {
+			attributes[ATTR_PROJECT_DEPENDENCIES] = projectDependencies;
+		}
+
+		const testTags = uniqueNonEmptyStrings(test.tags);
+		if (testTags.length > 0) {
+			attributes[ATTR_TEST_TAGS] = testTags;
+		}
+
+		if (testAnnotations.length > 0) {
+			attributes[ATTR_TEST_ANNOTATIONS] = testAnnotations;
+		}
 
 		if (test.location) {
 			const { file, line, column } = test.location;
@@ -725,6 +768,147 @@ async function readTestScreenshots(options: {
 			).values(),
 		),
 	};
+}
+
+const PLAYWRIGHT_OPENTELEMETRY_TRACE_ID_ANNOTATION =
+	"playwrightOpentelemetryTraceId";
+const INTERNAL_ANNOTATION_TYPES = new Set([
+	PLAYWRIGHT_OPENTELEMETRY_TRACE_ID_ANNOTATION,
+	"endformTestAttemptOtelTraceURL",
+]);
+
+function nonEmptyString(value: unknown): string | undefined {
+	return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function nonBlankString(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim().length > 0
+		? value
+		: undefined;
+}
+
+function uniqueNonEmptyStrings(values: unknown): string[] {
+	if (!Array.isArray(values)) {
+		return [];
+	}
+
+	const seen = new Set<string>();
+	const unique: string[] = [];
+	for (const value of values) {
+		if (typeof value === "string" && value.length > 0 && !seen.has(value)) {
+			seen.add(value);
+			unique.push(value);
+		}
+	}
+	return unique;
+}
+
+/**
+ * Captures `FullConfig.projects` dependencies by project name in `onBegin` as a
+ * fallback for synthetic/sidecar harnesses where `test.parent.project()` omits
+ * `dependencies`.
+ */
+function collectProjectDependencies(
+	projects: readonly FullProject[] | undefined,
+): Map<string, string[]> {
+	const dependenciesByName = new Map<string, string[]>();
+	if (!Array.isArray(projects)) {
+		return dependenciesByName;
+	}
+
+	for (const project of projects) {
+		const name = nonEmptyString(project?.name);
+		if (!name) {
+			continue;
+		}
+		const dependencies = uniqueNonEmptyStrings(project.dependencies);
+		if (dependencies.length === 0) {
+			continue;
+		}
+		const existing = dependenciesByName.get(name);
+		dependenciesByName.set(
+			name,
+			existing
+				? uniqueNonEmptyStrings([...existing, ...dependencies])
+				: dependencies,
+		);
+	}
+
+	return dependenciesByName;
+}
+
+function resolveProjectDependencies(
+	project: FullProject | undefined,
+	projectName: string | undefined,
+	dependenciesByName: Map<string, string[]>,
+): string[] {
+	if (Array.isArray(project?.dependencies)) {
+		return uniqueNonEmptyStrings(project.dependencies);
+	}
+
+	const fromConfig = projectName
+		? dependenciesByName.get(projectName)
+		: undefined;
+	return fromConfig ? [...fromConfig] : [];
+}
+
+/**
+ * Snapshots each test's declared annotations in `onBegin` before Playwright
+ * overwrites `test.annotations` with attempt-specific `result.annotations`.
+ */
+function collectDeclaredTestAnnotations(
+	suite: Suite | undefined,
+): WeakMap<TestCase, string[]> {
+	const declared = new WeakMap<TestCase, string[]>();
+	if (typeof suite?.allTests !== "function") {
+		return declared;
+	}
+
+	for (const test of suite.allTests()) {
+		declared.set(test, formatAnnotations(test.annotations));
+	}
+	return declared;
+}
+
+function formatAnnotations(annotations: unknown): string[] {
+	if (!Array.isArray(annotations)) {
+		return [];
+	}
+
+	const seen = new Set<string>();
+	const formatted: string[] = [];
+	for (const annotation of annotations) {
+		if (!isRecord(annotation)) {
+			continue;
+		}
+		const type = nonBlankString(annotation.type);
+		if (!type || INTERNAL_ANNOTATION_TYPES.has(type)) {
+			continue;
+		}
+		const description = nonBlankString(annotation.description);
+		const entry = description ? `${type}: ${description}` : type;
+		if (!seen.has(entry)) {
+			seen.add(entry);
+			formatted.push(entry);
+		}
+	}
+	return formatted;
+}
+
+function collectTestAnnotations(
+	test: TestCase,
+	result: TestResult,
+	declaredTestAnnotations: WeakMap<TestCase, string[]>,
+): string[] {
+	// Prefer the declared annotations snapshotted in `onBegin` so an earlier
+	// attempt's runtime annotations never leak into a crashed or empty retry.
+	const baseAnnotations = declaredTestAnnotations.has(test)
+		? declaredTestAnnotations.get(test)!
+		: formatAnnotations(test.annotations);
+	return uniqueNonEmptyStrings([
+		...baseAnnotations,
+		...formatAnnotations(result.annotations),
+	]);
 }
 
 function getProjectPlaywrightOpentelemetryConfig(
