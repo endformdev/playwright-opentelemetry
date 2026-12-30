@@ -18,6 +18,11 @@ import {
 	startApiRequestRecording,
 } from "./api-request-capture";
 import {
+	beginFixtureDependencyTracking,
+	finishFixtureDependencyTracking,
+	handOffFixtureDependencies,
+} from "./fixture-dependencies";
+import {
 	hasPlaywrightOpentelemetryReporter,
 	MISSING_PLAYWRIGHT_OPENTELEMETRY_REPORTER_ERROR,
 } from "./reporter-config";
@@ -157,6 +162,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				const config = resolvePlaywrightOpentelemetryConfig(
 					playwrightOpentelemetry,
 				);
+				const fixtureDependencies = beginFixtureDependencyTracking(testInfo);
 				const traceContext = await createTestTraceContext(testInfo, config);
 				const apiRequests = startApiRequestRecording({
 					rootDir: testInfo.config.rootDir,
@@ -178,12 +184,20 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				} finally {
 					requests = apiRequests.stop();
 				}
+				const fixtureDependenciesHandoff = finishFixtureDependencyTracking(
+					fixtureDependencies,
+					testInfo,
+				);
 				await registration;
 				await flushFixtureSpans(traceContext, config, {
 					trace,
 					testInfo,
 				});
 				await handOffApiRequests(requests, config, { trace, testInfo });
+				await handOffFixtureDependencies(fixtureDependenciesHandoff, config, {
+					trace,
+					testInfo,
+				});
 			},
 			{ auto: true },
 		],

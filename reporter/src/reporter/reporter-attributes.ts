@@ -13,3 +13,13 @@ export const ATTR_TEST_STEP_SUBTITLE = "test.step.subtitle" as const;
 export const ATTR_TEST_STEP_PARAM_PREFIX = "test.step.param." as const;
 export const ATTR_TEST_STEP_CATEGORY = "test.step.category" as const;
 export const ATTR_TEST_PHASE = "playwright.test.phase" as const;
+/** Fixture names declared by the test, excluding playwright-opentelemetry internals. */
+export const ATTR_TEST_FIXTURES = "playwright.test.fixtures" as const;
+/** Worker-scoped fixtures initialized earlier in the same worker and reused by this test. */
+export const ATTR_WORKER_REUSED_FIXTURES =
+	"playwright.worker.reused_fixtures" as const;
+/** `beforeAll` hooks run earlier in the same worker for an active suite and reused by this test. */
+export const ATTR_WORKER_REUSED_BEFORE_ALL =
+	"playwright.worker.reused_before_all" as const;
+/** 0-based count of tests run so far in this worker process (0 on a cold/restarted worker). */
+export const ATTR_WORKER_TEST_INDEX = "playwright.worker.test_index" as const;
