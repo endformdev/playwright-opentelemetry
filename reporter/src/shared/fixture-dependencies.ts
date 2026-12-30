@@ -110,10 +110,12 @@ export interface FixtureStepAnalysis {
 	 */
 	survivingFixtures: string[];
 	/**
-	 * Non-internal fixture names that ran setup in this test (excluding
-	 * teardown-only steps directly under `After Hooks` or `Worker Cleanup`).
+	 * Non-internal fixture names that emitted any step outside `Worker Cleanup`
+	 * (including setup steps and direct `After Hooks` teardown steps). A live
+	 * worker-scoped fixture never emits steps outside `Worker Cleanup`, so any
+	 * name in this set can be evicted from the live worker fixture set.
 	 */
-	setupFixtureNames: Set<string>;
+	nonCleanupFixtureNames: Set<string>;
 	/** Whether a top-level `Worker Cleanup` hook step ran. */
 	hasWorkerCleanup: boolean;
 }
@@ -142,12 +144,17 @@ export function analyzeFixtureSteps(
 	steps: readonly FixtureStepNode[],
 ): FixtureStepAnalysis {
 	const netCounts = new Map<string, { name: string; count: number }>();
-	const setupFixtureNames = new Set<string>();
+	const nonCleanupFixtureNames = new Set<string>();
 	let hasWorkerCleanup = false;
 
-	const adjust = (name: string, locationKey: string, delta: number) => {
-		if (delta > 0) {
-			setupFixtureNames.add(name);
+	const adjust = (
+		name: string,
+		locationKey: string,
+		delta: number,
+		inWorkerCleanup: boolean,
+	) => {
+		if (!inWorkerCleanup) {
+			nonCleanupFixtureNames.add(name);
 		}
 		const key = `${name}\0${locationKey}`;
 		const existing = netCounts.get(key);
@@ -167,6 +174,7 @@ export function analyzeFixtureSteps(
 			if (node.category === "fixture") {
 				const extracted = extractVisibleFixtureNode(node);
 				if (extracted) {
+					nonCleanupFixtureNames.add(extracted.name);
 					const key = `${extracted.name}\0${extracted.locationKey}`;
 					const existing = hookOccurrences.get(key);
 					if (existing) {
@@ -185,27 +193,31 @@ export function analyzeFixtureSteps(
 		}
 		for (const { name, locationKey, count } of hookOccurrences.values()) {
 			if (count % 2 === 1) {
-				adjust(name, locationKey, 1);
+				adjust(name, locationKey, 1, false);
 			}
 		}
 	};
 
-	const walkSubtree = (node: FixtureStepNode, delta: 1 | -1) => {
+	const walkSubtree = (
+		node: FixtureStepNode,
+		delta: 1 | -1,
+		inWorkerCleanup: boolean,
+	) => {
 		if (node.category === "fixture") {
 			const extracted = extractVisibleFixtureNode(node);
 			if (extracted) {
-				adjust(extracted.name, extracted.locationKey, delta);
+				adjust(extracted.name, extracted.locationKey, delta, inWorkerCleanup);
 			}
 		}
 		for (const child of node.steps ?? []) {
-			walkSubtree(child, delta);
+			walkSubtree(child, delta, inWorkerCleanup);
 		}
 	};
 
 	for (const topLevel of steps) {
 		if (topLevel.category === "hook" && topLevel.title === "Worker Cleanup") {
 			hasWorkerCleanup = true;
-			walkSubtree(topLevel, -1);
+			walkSubtree(topLevel, -1, true);
 			continue;
 		}
 		if (topLevel.category === "hook" && topLevel.title === "After Hooks") {
@@ -216,7 +228,7 @@ export function analyzeFixtureSteps(
 					walkNestedHook(child);
 				} else {
 					// Direct children of `After Hooks` are `teardownScope("test")` teardowns.
-					walkSubtree(child, -1);
+					walkSubtree(child, -1, false);
 				}
 			}
 			continue;
@@ -227,12 +239,12 @@ export function analyzeFixtureSteps(
 					// `beforeAll` / `beforeEach` hooks nested under `Before Hooks`.
 					walkNestedHook(child);
 				} else {
-					walkSubtree(child, 1);
+					walkSubtree(child, 1, false);
 				}
 			}
 			continue;
 		}
-		walkSubtree(topLevel, 1);
+		walkSubtree(topLevel, 1, false);
 	}
 
 	const survivingFixtures: string[] = [];
@@ -244,7 +256,7 @@ export function analyzeFixtureSteps(
 
 	return {
 		survivingFixtures,
-		setupFixtureNames,
+		nonCleanupFixtureNames,
 		hasWorkerCleanup,
 	};
 }

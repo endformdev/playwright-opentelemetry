@@ -21,6 +21,10 @@ interface TrackedWorkerState {
 	activeSuites: Suite[];
 	activeBeforeAllBySuite: Map<Suite, ExecutedBeforeAllHook[]>;
 	seenTestIds: Set<string>;
+	/** Whether this worker state has been bound to a unique `workerId` handoff. */
+	hasWorkerId: boolean;
+	/** End time (ms since epoch) of the most recent test on this worker state. */
+	lastTestEndTimeMs: number | undefined;
 }
 
 export interface ResolvedTestPreconditions {
@@ -39,10 +43,14 @@ export interface ResolvedTestPreconditions {
  *   `result.workerIndex` to the same state so a subsequent test without a
  *   handoff (e.g. a throwing `beforeAll`) continues from the right count and
  *   live fixture set.
+ * - Adopts an unbound no-handoff `workerIndex` state when a subsequent test on
+ *   that worker arrives with its first `workerId` (e.g. after a `beforeAll`
+ *   skip modifier skipped test #1 before `testTraceContext` ran), while
+ *   resetting overlapping concurrent shard timestamps on the `workerIndex`
+ *   fallback path.
  * - Attributes `beforeAll` hooks to real Playwright `Suite` objects (by object
- *   identity, not title path) using each suite's `location`, handling
- *   file-level hooks across sibling describes, nested describes, anonymous
- *   describes, same-titled describes, and multiple hooks with the same title.
+ *   identity, not title path) using each suite's `location`, descendant bounds,
+ *   and execution order.
  */
 export class ReporterWorkerPreconditionTracker {
 	private statesByWorkerId = new Map<string, TrackedWorkerState>();
@@ -63,8 +71,8 @@ export class ReporterWorkerPreconditionTracker {
 		const hasWorkerIndex =
 			typeof result.workerIndex === "number" && result.workerIndex >= 0;
 
-		const state = this.resolveWorkerState(handoff, result, hasWorkerIndex);
-		if (!state) {
+		const resolved = this.resolveWorkerState(handoff, result, hasWorkerIndex);
+		if (!resolved) {
 			return {
 				declaredFixtures: handoff?.declaredFixtures,
 				reusedWorkerFixtures:
@@ -75,6 +83,8 @@ export class ReporterWorkerPreconditionTracker {
 				workerTestIndex: handoff?.workerTestIndex,
 			};
 		}
+
+		const { state, adoptedPriorUnobserved } = resolved;
 
 		// Replay any earlier tests in the same file on this worker whose
 		// handoffs were skipped (e.g. passing tests under `attachFixtureData`
@@ -110,8 +120,10 @@ export class ReporterWorkerPreconditionTracker {
 
 		let workerTestIndex: number;
 		if (handoff) {
-			workerTestIndex = handoff.workerTestIndex;
-			state.testCount = handoff.workerTestIndex + 1;
+			workerTestIndex = adoptedPriorUnobserved
+				? Math.max(handoff.workerTestIndex, state.testCount)
+				: handoff.workerTestIndex;
+			state.testCount = workerTestIndex + 1;
 		} else {
 			workerTestIndex = state.testCount;
 			state.testCount += 1;
@@ -119,23 +131,39 @@ export class ReporterWorkerPreconditionTracker {
 
 		let reusedWorkerFixtures: string[];
 		if (handoff && handoff.workerStepInspectionAvailable) {
-			reusedWorkerFixtures = handoff.reusedWorkerFixtures;
-			// Keep reporter state synced so a later test without a handoff
-			// (e.g. throwing `beforeAll`) sees the right live worker fixtures.
-			const nextLive = new Set<string>(handoff.reusedWorkerFixtures);
+			// When adopting a prior no-handoff test (e.g. `beforeAll` ran then a
+			// modifier skipped before `testTraceContext`), merge any worker
+			// fixtures that survived that test and weren't touched in this test.
+			const inheritedFromUnobserved = adoptedPriorUnobserved
+				? state.initializedWorkerFixtures.filter(
+						(name) => !stepAnalysis.nonCleanupFixtureNames.has(name),
+					)
+				: [];
+			reusedWorkerFixtures = dedupeStrings([
+				...inheritedFromUnobserved,
+				...handoff.reusedWorkerFixtures.filter(
+					(name) => !stepAnalysis.nonCleanupFixtureNames.has(name),
+				),
+			]);
+			const nextLive = new Set<string>(reusedWorkerFixtures);
 			for (const name of stepAnalysis.survivingFixtures) {
 				nextLive.add(name);
 			}
 			state.initializedWorkerFixtures = [...nextLive];
 		} else {
 			reusedWorkerFixtures = state.initializedWorkerFixtures.filter(
-				(name) => !stepAnalysis.setupFixtureNames.has(name),
+				(name) => !stepAnalysis.nonCleanupFixtureNames.has(name),
 			);
 			const nextLive = new Set<string>(reusedWorkerFixtures);
 			for (const name of stepAnalysis.survivingFixtures) {
 				nextLive.add(name);
 			}
 			state.initializedWorkerFixtures = [...nextLive];
+		}
+
+		const startMs = result.startTime?.getTime();
+		if (typeof startMs === "number" && !Number.isNaN(startMs)) {
+			state.lastTestEndTimeMs = startMs + (result.duration ?? 0);
 		}
 
 		const failed =
@@ -164,17 +192,44 @@ export class ReporterWorkerPreconditionTracker {
 		handoff: FixtureDependenciesHandoff | undefined,
 		result: TestResult,
 		hasWorkerIndex: boolean,
-	): TrackedWorkerState | undefined {
+	):
+		| { state: TrackedWorkerState; adoptedPriorUnobserved: boolean }
+		| undefined {
+		const startMs = result.startTime?.getTime();
+		// Allow a small tolerance for monotonic-vs-wall-clock rounding between
+		// consecutive tests on the same worker while still catching overlapping
+		// concurrent shards sharing a `workerIndex` in `merge-reports`.
+		const CLOCK_SKEW_TOLERANCE_MS = 50;
+		const isOverlapping = (candidate: TrackedWorkerState) =>
+			typeof startMs === "number" &&
+			!Number.isNaN(startMs) &&
+			candidate.lastTestEndTimeMs !== undefined &&
+			startMs + CLOCK_SKEW_TOLERANCE_MS < candidate.lastTestEndTimeMs;
+
 		if (handoff) {
 			let state = this.statesByWorkerId.get(handoff.workerId);
+			let adoptedPriorUnobserved = false;
 			if (!state) {
-				state = createTrackedWorkerState();
+				const priorByIndex = hasWorkerIndex
+					? this.statesByWorkerIndex.get(result.workerIndex)
+					: undefined;
+				if (
+					priorByIndex &&
+					!priorByIndex.hasWorkerId &&
+					!isOverlapping(priorByIndex)
+				) {
+					state = priorByIndex;
+					state.hasWorkerId = true;
+					adoptedPriorUnobserved = true;
+				} else {
+					state = createTrackedWorkerState(true);
+				}
 				this.statesByWorkerId.set(handoff.workerId, state);
 			}
 			if (hasWorkerIndex) {
 				this.statesByWorkerIndex.set(result.workerIndex, state);
 			}
-			return state;
+			return { state, adoptedPriorUnobserved };
 		}
 
 		if (!hasWorkerIndex) {
@@ -182,11 +237,11 @@ export class ReporterWorkerPreconditionTracker {
 		}
 
 		let state = this.statesByWorkerIndex.get(result.workerIndex);
-		if (!state) {
-			state = createTrackedWorkerState();
+		if (!state || isOverlapping(state)) {
+			state = createTrackedWorkerState(false);
 			this.statesByWorkerIndex.set(result.workerIndex, state);
 		}
-		return state;
+		return { state, adoptedPriorUnobserved: false };
 	}
 
 	/**
@@ -242,13 +297,15 @@ export class ReporterWorkerPreconditionTracker {
 	}
 }
 
-function createTrackedWorkerState(): TrackedWorkerState {
+function createTrackedWorkerState(hasWorkerId: boolean): TrackedWorkerState {
 	return {
 		testCount: 0,
 		initializedWorkerFixtures: [],
 		activeSuites: [],
 		activeBeforeAllBySuite: new Map(),
 		seenTestIds: new Set(),
+		hasWorkerId,
+		lastTestEndTimeMs: undefined,
 	};
 }
 
@@ -286,11 +343,15 @@ function commonSuitePrefixLength(
  * Resolves the owning `Suite` for each `beforeAll` hook among
  * `newlyEnteredSuites` (ordered outermost -> innermost).
  *
- * Uses each suite's `location`: the owner is the deepest newly entered suite
- * whose `location` precedes the hook's `location` in the same file (or the file
- * suite when the hook precedes all newly entered describes). Because Playwright
- * executes `beforeAll` hooks from outermost to innermost suite, resolved owner
- * depths are also clamped monotonically backwards.
+ * 1. For each hook, picks the deepest newly entered suite whose `location`
+ *    precedes the hook's `location` in the same file, stepping out of a
+ *    candidate `describe` suite when the hook appears strictly after all
+ *    descendants of that suite at the same or shallower indentation column
+ *    (handling `beforeAll` declared after a nested `describe`).
+ * 2. Applies Playwright's outer-to-inner execution order:
+ *    - Monotonically clamps earlier hooks to `<=` later hooks' depth.
+ *    - If an earlier-executed hook sits at a later line in the same file than
+ *      a later-executed hook, it must belong to a strictly outer suite.
  */
 function resolveHookOwnerSuites(
 	hooks: readonly ExecutedBeforeAllHook[],
@@ -299,9 +360,24 @@ function resolveHookOwnerSuites(
 	const indices = hooks.map((hook) =>
 		findOwnerSuiteIndex(hook, newlyEnteredSuites),
 	);
-	// Playwright runs outer suites' beforeAll hooks before inner suites'.
 	for (let i = indices.length - 2; i >= 0; i--) {
-		if (indices[i] > indices[i + 1]) {
+		const earlier = hooks[i];
+		const later = hooks[i + 1];
+		const earlierAfterLaterInSameFile =
+			earlier.location &&
+			later.location &&
+			normalizeFilePath(earlier.location.file) ===
+				normalizeFilePath(later.location.file) &&
+			(earlier.location.line > later.location.line ||
+				(earlier.location.line === later.location.line &&
+					earlier.location.column > later.location.column));
+
+		if (earlierAfterLaterInSameFile) {
+			const maxOuterIndex = Math.max(0, indices[i + 1] - 1);
+			if (indices[i] > maxOuterIndex) {
+				indices[i] = maxOuterIndex;
+			}
+		} else if (indices[i] > indices[i + 1]) {
 			indices[i] = indices[i + 1];
 		}
 	}
@@ -344,12 +420,49 @@ function findOwnerSuiteIndex(
 					(suite.location.line === hook.location.line &&
 						suite.location.column <= hook.location.column))
 			) {
+				// If the hook sits strictly after every descendant of this
+				// describe block and is not indented inside it, it belongs to
+				// an outer suite (declared after the nested describe closed).
+				const maxLine = maxDescendantLineInFile(suite, hookFile);
+				if (
+					maxLine !== undefined &&
+					hook.location.line > maxLine &&
+					hook.location.column <= suite.location.column
+				) {
+					continue;
+				}
 				return i;
 			}
 		}
 	}
 
 	return 0;
+}
+
+function maxDescendantLineInFile(
+	suite: Suite,
+	normalizedFile: string,
+): number | undefined {
+	let maxLine: number | undefined;
+	const consider = (loc?: { file: string; line: number }) => {
+		if (!loc || normalizeFilePath(loc.file) !== normalizedFile) {
+			return;
+		}
+		if (maxLine === undefined || loc.line > maxLine) {
+			maxLine = loc.line;
+		}
+	};
+	for (const test of suite.allTests?.() ?? []) {
+		consider(test.location);
+	}
+	const walkSuites = (current: Suite) => {
+		for (const child of current.suites ?? []) {
+			consider(child.location);
+			walkSuites(child);
+		}
+	};
+	walkSuites(suite);
+	return maxLine;
 }
 
 function fallbackExecutedBeforeAllHooks(

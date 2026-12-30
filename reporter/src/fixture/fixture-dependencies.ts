@@ -1,6 +1,6 @@
 import type { TestInfo } from "@playwright/test";
 import type { ResolvedPlaywrightOpentelemetryConfig } from "../shared/config";
-import { filterRetainedDestinations } from "../shared/destinations";
+import { hasRetainedOutput } from "../shared/destinations";
 import {
 	analyzeFixtureSteps,
 	dedupeStrings,
@@ -50,8 +50,18 @@ export interface FixtureDependencySession {
 	reusedWorkerFixtures: string[];
 	executedBeforeAllHooks: ExecutedBeforeAllHook[];
 	priorFileBeforeAllHistory: FileBeforeAllHistoryEntry[];
+	trackPriorBeforeAllHistory: boolean;
 	workerTestIndex: number;
 	workerStepInspectionAvailable: boolean;
+}
+
+export interface BeginFixtureDependencyTrackingOptions {
+	/**
+	 * Track per-file `beforeAll` history across tests in this worker. Only
+	 * needed for `attachFixtureData: true` (where non-retained tests skip
+	 * attachments); disabled in file-handoff mode to avoid quadratic payloads.
+	 */
+	trackPriorBeforeAllHistory?: boolean;
 }
 
 type HandOffFixtureDependenciesOptions = {
@@ -71,6 +81,7 @@ type HandOffFixtureDependenciesOptions = {
  */
 export function beginFixtureDependencyTracking(
 	testInfo: FixtureDependencyTestInfo,
+	options: BeginFixtureDependencyTrackingOptions = {},
 ): FixtureDependencySession | undefined {
 	try {
 		if (isRunningInsideAllHook(testInfo)) {
@@ -86,6 +97,8 @@ export function beginFixtureDependencyTracking(
 
 		finalizePendingPreviousTest(preconditions);
 
+		const trackPriorBeforeAllHistory =
+			options.trackPriorBeforeAllHistory === true;
 		if (preconditions.currentFile !== testInfo.file) {
 			preconditions.currentFile = testInfo.file;
 			preconditions.fileBeforeAllHistory = [];
@@ -105,12 +118,12 @@ export function beginFixtureDependencyTracking(
 			? collectCompletedBeforeAllHooks(allSteps)
 			: [];
 
-		const priorFileBeforeAllHistory = preconditions.fileBeforeAllHistory.map(
-			(entry) => ({
-				testId: entry.testId,
-				hooks: [...entry.hooks],
-			}),
-		);
+		const priorFileBeforeAllHistory = trackPriorBeforeAllHistory
+			? preconditions.fileBeforeAllHistory.map((entry) => ({
+					testId: entry.testId,
+					hooks: [...entry.hooks],
+				}))
+			: [];
 
 		return {
 			workerId: preconditions.workerId,
@@ -119,6 +132,7 @@ export function beginFixtureDependencyTracking(
 			reusedWorkerFixtures: [...preconditions.initializedWorkerFixtures],
 			executedBeforeAllHooks,
 			priorFileBeforeAllHistory,
+			trackPriorBeforeAllHistory,
 			workerTestIndex,
 			workerStepInspectionAvailable,
 		};
@@ -147,15 +161,15 @@ export function finishFixtureDependencyTracking(
 
 		if (allSteps) {
 			const analysis = analyzeFixtureSteps(toFixtureStepNodes(allSteps));
-			// Any fixture that ran setup in this test was not reused from an
-			// earlier test in this worker.
-			if (analysis.setupFixtureNames.size > 0) {
+			// A live worker fixture never emits steps outside `Worker Cleanup`;
+			// evict any name that appeared (setup or teardown) in this test.
+			if (analysis.nonCleanupFixtureNames.size > 0) {
 				reusedWorkerFixtures = reusedWorkerFixtures.filter(
-					(name) => !analysis.setupFixtureNames.has(name),
+					(name) => !analysis.nonCleanupFixtureNames.has(name),
 				);
 				preconditions.initializedWorkerFixtures =
 					preconditions.initializedWorkerFixtures.filter(
-						(name) => !analysis.setupFixtureNames.has(name),
+						(name) => !analysis.nonCleanupFixtureNames.has(name),
 					);
 			}
 			preconditions.pendingPreviousTest = { allSteps };
@@ -163,11 +177,12 @@ export function finishFixtureDependencyTracking(
 			preconditions.pendingPreviousTest = undefined;
 		}
 
-		// Record every test in the file once any `beforeAll` hook has executed
-		// so suite exits between non-retained tests can be reconstructed.
+		// Record per-file `beforeAll` history only in `attachFixtureData` mode
+		// (where non-retained tests skip attachments).
 		if (
-			session.executedBeforeAllHooks.length > 0 ||
-			preconditions.fileBeforeAllHistory.length > 0
+			session.trackPriorBeforeAllHistory &&
+			(session.executedBeforeAllHooks.length > 0 ||
+				preconditions.fileBeforeAllHistory.length > 0)
 		) {
 			preconditions.fileBeforeAllHistory.push({
 				testId: session.testId,
@@ -180,9 +195,10 @@ export function finishFixtureDependencyTracking(
 			declaredFixtures: session.declaredFixtures,
 			reusedWorkerFixtures: dedupeStrings(reusedWorkerFixtures),
 			executedBeforeAllHooks: session.executedBeforeAllHooks,
-			...(session.priorFileBeforeAllHistory.length > 0 && {
-				priorFileBeforeAllHistory: session.priorFileBeforeAllHistory,
-			}),
+			...(session.trackPriorBeforeAllHistory &&
+				session.priorFileBeforeAllHistory.length > 0 && {
+					priorFileBeforeAllHistory: session.priorFileBeforeAllHistory,
+				}),
 			workerTestIndex: session.workerTestIndex,
 			workerStepInspectionAvailable,
 		};
@@ -220,14 +236,7 @@ export async function handOffFixtureDependencies(
 		if (config.attachFixtureData) {
 			const retainsTrace = (trace: PlaywrightTraceOption | null) =>
 				shouldRetainPlaywrightTrace(trace ?? options.trace, options.testInfo);
-			const retained =
-				(config.storeTraceZip && retainsTrace(config.trace)) ||
-				[config.otlpDestinations, config.playwrightTraceApiDestinations].some(
-					(destinations) =>
-						filterRetainedDestinations(destinations, config.trace, retainsTrace)
-							.length > 0,
-				);
-			if (!retained) {
+			if (!hasRetainedOutput(config, retainsTrace)) {
 				return;
 			}
 			await options.testInfo.attach(FIXTURE_DEPENDENCIES_ATTACHMENT_NAME, {

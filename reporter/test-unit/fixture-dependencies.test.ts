@@ -72,7 +72,9 @@ function makeSuite(
 				},
 			}
 		: undefined;
-	return {
+	const suites: Suite[] = [];
+	const tests: TestCase[] = [];
+	const suite: Suite = {
 		type,
 		title,
 		parent: options.parent,
@@ -88,11 +90,15 @@ function makeSuite(
 			...(options.parent ? options.parent.titlePath() : ["", "chromium"]),
 			...(title ? [title] : []),
 		],
-		suites: [],
-		tests: [],
-		allTests: () => [],
-		entries: () => [],
+		suites,
+		tests,
+		allTests: () => [...tests, ...suites.flatMap((child) => child.allTests())],
+		entries: () => [...suites, ...tests],
 	} as unknown as Suite;
+	if (options.parent) {
+		options.parent.suites.push(suite);
+	}
+	return suite;
 }
 
 function makeTestInSuite(
@@ -103,7 +109,7 @@ function makeTestInSuite(
 	expectedStatus: TestCase["expectedStatus"] = "passed",
 ): TestCase {
 	const file = parentSuite.location?.file ?? "/tests/a.spec.ts";
-	return {
+	const testCase = {
 		id,
 		title,
 		parent: parentSuite,
@@ -111,6 +117,8 @@ function makeTestInSuite(
 		location: { file, line, column: 1 },
 		titlePath: () => [...parentSuite.titlePath(), title],
 	} as unknown as TestCase;
+	parentSuite.tests.push(testCase);
+	return testCase;
 }
 
 describe("extractFixtureParameterNames", () => {
@@ -364,7 +372,7 @@ describe("analyzeFixtureSteps", () => {
 		]);
 
 		expect(analysis.hasWorkerCleanup).toBe(true);
-		expect(analysis.setupFixtureNames.has("seededOrg")).toBe(false);
+		expect(analysis.nonCleanupFixtureNames.has("seededOrg")).toBe(false);
 	});
 });
 
@@ -528,7 +536,9 @@ describe("worker fixture dependency & precondition tracking", () => {
 			_steps: steps1,
 		};
 
-		const session1 = beginFixtureDependencyTracking(testInfo1)!;
+		const session1 = beginFixtureDependencyTracking(testInfo1, {
+			trackPriorBeforeAllHistory: true,
+		})!;
 		expect(session1).toBeDefined();
 
 		beforeHooks1.steps.push(
@@ -662,7 +672,9 @@ describe("worker fixture dependency & precondition tracking", () => {
 			],
 		};
 
-		const session2 = beginFixtureDependencyTracking(testInfo2)!;
+		const session2 = beginFixtureDependencyTracking(testInfo2, {
+			trackPriorBeforeAllHistory: true,
+		})!;
 		const handoff2 = finishFixtureDependencyTracking(session2, testInfo2);
 		expect(handoff2).toEqual({
 			workerId: session1.workerId,
@@ -689,6 +701,113 @@ describe("worker fixture dependency & precondition tracking", () => {
 			workerTestIndex: 1,
 			workerStepInspectionAvailable: true,
 		});
+	});
+
+	it("omits priorFileBeforeAllHistory when trackPriorBeforeAllHistory is false (file-handoff mode)", () => {
+		const testInfo1 = {
+			testId: "t1",
+			retry: 0,
+			file: "/app/tests/a.spec.ts",
+			fn: async () => {},
+			_steps: [
+				{
+					title: "Before Hooks",
+					category: "hook",
+					steps: [
+						{
+							title: "seed workspace",
+							category: "hook",
+							endWallTime: 1000,
+							stack: [{ file: "/app/tests/a.spec.ts", line: 5, column: 1 }],
+							steps: [],
+						},
+					],
+				},
+			],
+		};
+		const s1 = beginFixtureDependencyTracking(testInfo1)!;
+		finishFixtureDependencyTracking(s1, testInfo1);
+
+		const testInfo2 = {
+			testId: "t2",
+			retry: 0,
+			file: "/app/tests/a.spec.ts",
+			fn: async () => {},
+			_steps: [{ title: "Before Hooks", category: "hook", steps: [] }],
+		};
+		const s2 = beginFixtureDependencyTracking(testInfo2)!;
+		const handoff2 = finishFixtureDependencyTracking(s2, testInfo2);
+		expect(handoff2.priorFileBeforeAllHistory).toBeUndefined();
+	});
+
+	it("evicts a previously tracked fixture when a later test emits a teardown step for it under After Hooks", () => {
+		const testInfo1 = {
+			testId: "t1",
+			retry: 0,
+			file: "/app/tests/a.spec.ts",
+			fn: async () => {},
+			_steps: [
+				{
+					title: "Before Hooks",
+					category: "hook",
+					steps: [
+						{
+							title: "beforeAll hook",
+							category: "hook",
+							endWallTime: 1000,
+							steps: [
+								{
+									title: 'Fixture "featureFlag"',
+									category: "fixture",
+									stack: [{ file: "/app/fixtures.ts", line: 10, column: 1 }],
+								},
+							],
+						},
+					],
+				},
+			],
+		};
+		const s1 = beginFixtureDependencyTracking(testInfo1)!;
+		finishFixtureDependencyTracking(s1, testInfo1);
+
+		// Test #2 uses `featureFlag`, emitting a teardown-only step under After Hooks
+		const testInfo2 = {
+			testId: "t2",
+			retry: 0,
+			file: "/app/tests/a.spec.ts",
+			fn: async ({ featureFlag }: Record<string, unknown>) => {
+				void featureFlag;
+			},
+			_steps: [
+				{ title: "Before Hooks", category: "hook", steps: [] },
+				{
+					title: "After Hooks",
+					category: "hook",
+					steps: [
+						{
+							title: 'Fixture "featureFlag"',
+							category: "fixture",
+							stack: [{ file: "/app/fixtures.ts", line: 10, column: 1 }],
+						},
+					],
+				},
+			],
+		};
+		const s2 = beginFixtureDependencyTracking(testInfo2)!;
+		const h2 = finishFixtureDependencyTracking(s2, testInfo2);
+		expect(h2.reusedWorkerFixtures).toEqual([]);
+
+		// Test #3 also no longer sees `featureFlag`
+		const testInfo3 = {
+			testId: "t3",
+			retry: 0,
+			file: "/app/tests/a.spec.ts",
+			fn: async () => {},
+			_steps: [{ title: "Before Hooks", category: "hook", steps: [] }],
+		};
+		const s3 = beginFixtureDependencyTracking(testInfo3)!;
+		const h3 = finishFixtureDependencyTracking(s3, testInfo3);
+		expect(h3.reusedWorkerFixtures).toEqual([]);
 	});
 
 	it("skips tracking when invoked inside a beforeAll hook (preventing double index/handoff)", () => {
@@ -886,7 +1005,7 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		expect(existsSync(fixtureHandoffRoot(outputDir))).toBe(false);
 	});
 
-	it("does NOT backfill playwright.test.fixtures from Before Hooks when handoff is absent or malformed", async () => {
+	it("warns and ignores a malformed fixture-dependencies handoff attachment", async () => {
 		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {
 			await runReporterTest({
@@ -1062,6 +1181,8 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 
 		// Test #1 & #2 have handoffs on workerIndex 0; test #1 initializes worker fixture `wf`
 		const r1 = buildTestResult({
+			startTime: new Date("2025-11-06T10:00:00.000Z"),
+			duration: 500,
 			steps: [
 				{
 					title: "Before Hooks",
@@ -1097,6 +1218,8 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		reporter.onTestEnd(makeTestInSuite("t1", "pass 1", fileSuite, 10), r1);
 
 		const r2 = buildTestResult({
+			startTime: new Date("2025-11-06T10:00:01.000Z"),
+			duration: 500,
 			attachments: [
 				retainedTraceAttachment(),
 				{
@@ -1121,6 +1244,8 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		// Test #3 has NO handoff (e.g. beforeAll threw before testTraceContext ran)
 		const r3 = buildTestResult({
 			status: "failed",
+			startTime: new Date("2025-11-06T10:00:02.000Z"),
+			duration: 500,
 			attachments: [retainedTraceAttachment()],
 			steps: [
 				{
@@ -1197,6 +1322,8 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 
 		// Shard 2 worker 0 (same workerIndex: 0, different workerId!) must NOT inherit shard 1's beforeAll
 		const r2 = buildTestResult({
+			startTime: new Date("2025-11-06T10:00:01.000Z"),
+			duration: 500,
 			attachments: [
 				retainedTraceAttachment(),
 				{
@@ -1332,6 +1459,8 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		});
 
 		const result1 = buildTestResult({
+			startTime: new Date("2025-11-06T10:00:00.000Z"),
+			duration: 500,
 			steps: [
 				{
 					title: "Before Hooks",
@@ -1376,6 +1505,8 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		reporter.onTestEnd(makeTestInSuite("t1", "first", suite, 10), result1);
 
 		const result2 = buildTestResult({
+			startTime: new Date("2025-11-06T10:00:01.000Z"),
+			duration: 500,
 			steps: [
 				{
 					title: "Before Hooks",
@@ -1407,6 +1538,8 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		// Test #3 is expected-to-fail (`test.fail()`): worker continues without resetting!
 		const result3 = buildTestResult({
 			status: "failed",
+			startTime: new Date("2025-11-06T10:00:02.000Z"),
+			duration: 500,
 			steps: [],
 		});
 		Object.assign(result3, { workerIndex: 0 });
@@ -1416,7 +1549,11 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		);
 
 		// Test #4 after expected fail still sees reused worker fixtures & beforeAll
-		const result4 = buildTestResult({ steps: [] });
+		const result4 = buildTestResult({
+			startTime: new Date("2025-11-06T10:00:03.000Z"),
+			duration: 500,
+			steps: [],
+		});
 		Object.assign(result4, { workerIndex: 0 });
 		reporter.onTestEnd(
 			makeTestInSuite("t4", "after expected fail", suite, 40),
@@ -1498,6 +1635,199 @@ describe("PlaywrightOpentelemetryReporter - fixture dependencies & worker precon
 		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
 		expect(testSpans[1].attributes[ATTR_WORKER_TEST_INDEX]).toBe(0);
 		expect(testSpans[1].attributes).not.toHaveProperty(
+			ATTR_WORKER_REUSED_FIXTURES,
+		);
+	});
+
+	it("attributes a beforeAll declared after a nested describe to the outer suite", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const outputDir = temporaryOutputDir();
+		const file = "/tests/after-nested.spec.ts";
+
+		const fileSuite = makeSuite("file", "after-nested.spec.ts", {
+			location: { file, line: 1, column: 1 },
+			outputDir,
+		});
+		const describeA = makeSuite("describe", "A", {
+			parent: fileSuite,
+			location: { file, line: 2, column: 1 },
+		});
+		const describeB = makeSuite("describe", "B", {
+			parent: describeA,
+			location: { file, line: 3, column: 2 },
+		});
+		const t1 = makeTestInSuite("t1", "t1", describeB, 4);
+		// beforeAll("hA") is at line 6, col 2 (after B's test at line 4, same col as B)
+		const t2 = makeTestInSuite("t2", "t2", describeA, 7);
+		const t3 = makeTestInSuite("t3", "t3", describeA, 8);
+
+		reporter.onBegin(buildConfig({ outputDir }), {
+			allTests: () => [],
+		} as never);
+
+		const runOne = (
+			test: TestCase,
+			index: number,
+			executedBeforeAllHooks: FixtureDependenciesHandoff["executedBeforeAllHooks"],
+		) => {
+			const result = buildTestResult({
+				startTime: new Date(1_700_000_000_000 + index * 2000),
+				duration: 100,
+				attachments: [
+					retainedTraceAttachment(),
+					{
+						name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+						contentType: "application/json",
+						body: Buffer.from(
+							JSON.stringify({
+								workerId: "w-after-nested",
+								declaredFixtures: [],
+								reusedWorkerFixtures: [],
+								executedBeforeAllHooks,
+								workerTestIndex: index,
+								workerStepInspectionAvailable: true,
+							}),
+						),
+					},
+				],
+			});
+			Object.assign(result, { workerIndex: 0 });
+			reporter.onTestEnd(test, result);
+		};
+
+		runOne(t1, 0, [{ title: "hA", location: { file, line: 6, column: 2 } }]);
+		runOne(t2, 1, []);
+		runOne(t3, 2, []);
+
+		await reporter.onEnd({} as never);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const byTitle = new Map(
+			spans
+				.filter((span) => span.name === TEST_SPAN_NAME)
+				.map((span) => [String(span.attributes["test.case.title"]), span]),
+		);
+
+		expect(byTitle.get("t1")!.attributes).not.toHaveProperty(
+			ATTR_WORKER_REUSED_BEFORE_ALL,
+		);
+		expect(
+			byTitle.get("t2")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["hA"]);
+		expect(
+			byTitle.get("t3")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["hA"]);
+	});
+
+	it("preserves worker fixtures initialized in a skipped no-handoff test and resets overlapping concurrent shard fallback timestamps", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const outputDir = temporaryOutputDir();
+		const file = "/tests/skip-and-overlap.spec.ts";
+		const fileSuite = makeSuite("file", "skip-and-overlap.spec.ts", {
+			location: { file, line: 1 },
+			outputDir,
+		});
+		reporter.onBegin(buildConfig({ outputDir }), {
+			allTests: () => [],
+		} as never);
+
+		// Test #1: beforeAll initializes `earlyWorker`, then a modifier skips before testTraceContext runs (no handoff)
+		const r1 = buildTestResult({
+			status: "skipped",
+			startTime: new Date("2025-11-06T10:00:00.000Z"),
+			duration: 500,
+			steps: [
+				{
+					title: "Before Hooks",
+					category: "hook",
+					steps: [
+						{
+							title: "beforeAll hook",
+							category: "hook",
+							location: { file, line: 3 },
+							steps: [
+								{
+									title: 'Fixture "earlyWorker"',
+									category: "fixture",
+									location: { file: "/tests/f.ts", line: 1 },
+								},
+							],
+						},
+					],
+				},
+			],
+		});
+		Object.assign(r1, { workerIndex: 0 });
+		reporter.onTestEnd(
+			makeTestInSuite(
+				"t1",
+				"skipped after beforeAll",
+				fileSuite,
+				10,
+				"skipped",
+			),
+			r1,
+		);
+
+		// Test #2 on same worker 0 arrives with its first handoff -> adopts earlyWorker & beforeAll hook!
+		const r2 = buildTestResult({
+			startTime: new Date("2025-11-06T10:00:01.000Z"),
+			duration: 500,
+			attachments: [
+				retainedTraceAttachment(),
+				{
+					name: FIXTURE_DEPENDENCIES_ATTACHMENT_NAME,
+					contentType: "application/json",
+					body: Buffer.from(
+						JSON.stringify({
+							workerId: "w-adopted",
+							declaredFixtures: ["page"],
+							reusedWorkerFixtures: [],
+							executedBeforeAllHooks: [],
+							workerTestIndex: 0,
+							workerStepInspectionAvailable: true,
+						}),
+					),
+				},
+			],
+		});
+		Object.assign(r2, { workerIndex: 0 });
+		reporter.onTestEnd(makeTestInSuite("t2", "second test", fileSuite, 20), r2);
+
+		// Test #3: concurrent shard on workerIndex 0 without handoff (startTime overlaps Test #2!) -> resets!
+		const r3 = buildTestResult({
+			startTime: new Date("2025-11-06T10:00:01.100Z"),
+			duration: 200,
+		});
+		Object.assign(r3, { workerIndex: 0 });
+		reporter.onTestEnd(
+			makeTestInSuite("t3", "concurrent shard test", fileSuite, 30),
+			r3,
+		);
+
+		await reporter.onEnd({} as never);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const byTitle = new Map(
+			spans
+				.filter((span) => span.name === TEST_SPAN_NAME)
+				.map((span) => [String(span.attributes["test.case.title"]), span]),
+		);
+
+		expect(byTitle.get("second test")!.attributes[ATTR_WORKER_TEST_INDEX]).toBe(
+			1,
+		);
+		expect(
+			byTitle.get("second test")!.attributes[ATTR_WORKER_REUSED_FIXTURES],
+		).toEqual(["earlyWorker"]);
+		expect(
+			byTitle.get("second test")!.attributes[ATTR_WORKER_REUSED_BEFORE_ALL],
+		).toEqual(["beforeAll hook"]);
+
+		expect(
+			byTitle.get("concurrent shard test")!.attributes[ATTR_WORKER_TEST_INDEX],
+		).toBe(0);
+		expect(byTitle.get("concurrent shard test")!.attributes).not.toHaveProperty(
 			ATTR_WORKER_REUSED_FIXTURES,
 		);
 	});

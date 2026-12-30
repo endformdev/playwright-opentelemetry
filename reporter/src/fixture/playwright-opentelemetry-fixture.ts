@@ -19,7 +19,6 @@ import {
 } from "./api-request-capture";
 import {
 	beginFixtureDependencyTracking,
-	type FixtureDependencySession,
 	finishFixtureDependencyTracking,
 	handOffFixtureDependencies,
 } from "./fixture-dependencies";
@@ -164,12 +163,9 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				const config = resolvePlaywrightOpentelemetryConfig(
 					playwrightOpentelemetry,
 				);
-				let fixtureDependencies: FixtureDependencySession | undefined;
-				try {
-					fixtureDependencies = beginFixtureDependencyTracking(testInfo);
-				} catch {
-					// Never fail a test due to fixture dependency tracking.
-				}
+				const fixtureDependencies = beginFixtureDependencyTracking(testInfo, {
+					trackPriorBeforeAllHistory: config.attachFixtureData,
+				});
 				const traceContext = await createTestTraceContext(testInfo, config);
 				const apiRequests = startApiRequestRecording({
 					rootDir: testInfo.config.rootDir,
@@ -192,14 +188,10 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				} finally {
 					requests = apiRequests.stop();
 					if (fixtureDependencies) {
-						try {
-							fixtureDependenciesHandoff = finishFixtureDependencyTracking(
-								fixtureDependencies,
-								testInfo,
-							);
-						} catch {
-							// Never fail a test due to fixture dependency tracking.
-						}
+						fixtureDependenciesHandoff = finishFixtureDependencyTracking(
+							fixtureDependencies,
+							testInfo,
+						);
 					}
 				}
 				if (fixtureDependenciesHandoff) {
