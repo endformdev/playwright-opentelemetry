@@ -45,6 +45,7 @@ export default defineConfig<PlaywrightOpentelemetryUseOptions>({
 		["./test-e2e/request-step-location-reporter.ts"],
 		["./test-e2e/action-highlights-reporter.ts"],
 		["./test-e2e/step-fields-reporter.ts"],
+		["./test-e2e/test-metadata-reporter.ts"],
 		...(browserPageSpansTraceIdFile ||
 		browserPageSpansTraceZipPathFile ||
 		errorSpansTraceIdFile ||
@@ -84,6 +85,18 @@ export default defineConfig<PlaywrightOpentelemetryUseOptions>({
 	projects: [
 		{
 			name: "chromium",
+			testIgnore: /test-metadata(?:\.setup)?\.spec\.ts$/,
+			use: { ...devices["Desktop Chrome"] },
+		},
+		{
+			name: "metadata-setup",
+			testMatch: /test-metadata\.setup\.spec\.ts$/,
+			use: { ...devices["Desktop Chrome"] },
+		},
+		{
+			name: "metadata-dependent",
+			testMatch: /test-metadata\.spec\.ts$/,
+			dependencies: ["metadata-setup"],
 			use: { ...devices["Desktop Chrome"] },
 		},
 	],

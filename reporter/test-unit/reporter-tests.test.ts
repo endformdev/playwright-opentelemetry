@@ -7,12 +7,23 @@ import {
 	ATTR_TEST_CASE_TITLE,
 } from "../src/reporter/otel-attributes";
 import {
+	ATTR_PROJECT_DEPENDENCIES,
+	ATTR_PROJECT_NAME,
+	ATTR_TEST_ANNOTATIONS,
+	ATTR_TEST_TAGS,
 	TEST_SPAN_NAME,
 	TEST_STEP_SPAN_NAME,
 } from "../src/reporter/reporter-attributes";
+import { buildOtlpRequest, type Span } from "../src/shared/otel";
 import {
+	buildConfig,
+	buildTestCase,
+	buildTestResult,
 	DEFAULT_VERSION,
+	PlaywrightOpentelemetryReporter,
 	runReporterTest,
+	type FullResult,
+	type Suite,
 	type TestResult,
 } from "./reporter-harness";
 
@@ -722,5 +733,223 @@ describe("PlaywrightOpentelemetryReporter - Span Timing Encapsulation", () => {
 		// Test span should use original timing
 		expect(testSpan.startTime).toEqual(new Date("2025-11-06T10:00:00.000Z"));
 		expect(testSpan.endTime).toEqual(new Date("2025-11-06T10:00:00.500Z"));
+	});
+});
+
+describe("PlaywrightOpentelemetryReporter - Project, Tag, and Annotation Metadata", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	function getRootTestSpan(): Span {
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const testSpan = spans.find((span) => span.name === TEST_SPAN_NAME);
+		expect(testSpan).toBeDefined();
+		return testSpan!;
+	}
+
+	it("emits project name, project dependencies, deduplicated tags, and formatted user annotations", async () => {
+		const { testResult } = await runReporterTest({
+			test: {
+				title: "checkout flow",
+				projectName: "chromium",
+				projectDependencies: ["setup", "auth", "setup"],
+				tags: ["@billing", "@smoke", "@billing", ""],
+				annotations: [
+					{ type: "epic", description: "checkout" },
+					{ type: "slow" },
+				],
+			},
+			result: {
+				annotations: [
+					{ type: "epic", description: "checkout" },
+					{ type: "issue", description: "https://example.com/issues/123" },
+					{ type: "flaky", description: "" },
+					{
+						type: "playwrightOpentelemetryTraceId",
+						description: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					},
+					{
+						type: "endformTestAttemptOtelTraceURL",
+						description: "https://endform.dev/trace/123",
+					},
+				],
+			},
+		});
+
+		const testSpan = getRootTestSpan();
+		expect(testSpan.attributes[ATTR_PROJECT_NAME]).toBe("chromium");
+		expect(testSpan.attributes[ATTR_PROJECT_DEPENDENCIES]).toEqual([
+			"setup",
+			"auth",
+		]);
+		expect(testSpan.attributes[ATTR_TEST_TAGS]).toEqual(["@billing", "@smoke"]);
+		expect(testSpan.attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"epic: checkout",
+			"slow",
+			"issue: https://example.com/issues/123",
+			"flaky",
+		]);
+
+		// Downstream reporters still receive the trace ID annotation on result.annotations.
+		expect(testResult.annotations).toContainEqual({
+			type: "playwrightOpentelemetryTraceId",
+			description: testSpan.traceId,
+		});
+
+		// Verify OTLP serialization uses valid stringValue / arrayValue types.
+		const otlp = buildOtlpRequest([testSpan], DEFAULT_VERSION);
+		const otlpAttributes =
+			otlp.resourceSpans[0].scopeSpans[0].spans[0].attributes;
+		expect(otlpAttributes).toEqual(
+			expect.arrayContaining([
+				{ key: ATTR_PROJECT_NAME, value: { stringValue: "chromium" } },
+				{
+					key: ATTR_PROJECT_DEPENDENCIES,
+					value: {
+						arrayValue: {
+							values: [{ stringValue: "setup" }, { stringValue: "auth" }],
+						},
+					},
+				},
+				{
+					key: ATTR_TEST_TAGS,
+					value: {
+						arrayValue: {
+							values: [{ stringValue: "@billing" }, { stringValue: "@smoke" }],
+						},
+					},
+				},
+				{
+					key: ATTR_TEST_ANNOTATIONS,
+					value: {
+						arrayValue: {
+							values: [
+								{ stringValue: "epic: checkout" },
+								{ stringValue: "slow" },
+								{ stringValue: "issue: https://example.com/issues/123" },
+								{ stringValue: "flaky" },
+							],
+						},
+					},
+				},
+			]),
+		);
+	});
+
+	it("resolves project dependencies from FullConfig.projects captured in onBegin when missing on test.parent.project()", async () => {
+		await runReporterTest({
+			config: {
+				projects: [
+					{ name: "setup", dependencies: [] },
+					{ name: "chromium", dependencies: ["setup"] },
+					// Sharded merge-reports can contain multiple project entries with the same name.
+					{ name: "chromium", dependencies: ["setup", "seed-db"] },
+				],
+			},
+			test: {
+				title: "uses config project dependencies",
+				projectName: "chromium",
+			},
+		});
+
+		const testSpan = getRootTestSpan();
+		expect(testSpan.attributes[ATTR_PROJECT_NAME]).toBe("chromium");
+		expect(testSpan.attributes[ATTR_PROJECT_DEPENDENCIES]).toEqual([
+			"setup",
+			"seed-db",
+		]);
+	});
+
+	it("omits project, tag, and annotation attributes when absent, empty, or only internal", async () => {
+		await runReporterTest({
+			config: {
+				projects: [{ name: "", dependencies: ["setup"] }],
+			},
+			test: {
+				title: "minimal metadata",
+				projectName: "",
+				projectDependencies: [],
+				tags: [],
+				annotations: [],
+			},
+			result: {
+				annotations: [
+					{
+						type: "endformTestAttemptOtelTraceURL",
+						description: "https://endform.dev/trace/only-internal",
+					},
+				],
+			},
+		});
+
+		const testSpan = getRootTestSpan();
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_PROJECT_NAME);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_PROJECT_DEPENDENCIES);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_TAGS);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_ANNOTATIONS);
+	});
+
+	it("handles synthetic minimal TestCase, FullConfig, and TestResult objects safely", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const config = buildConfig();
+		const testCase = buildTestCase({
+			title: "synthetic test",
+		});
+		const testResult = buildTestResult({ status: "passed" });
+		// Simulate a synthetic harness omitting result.annotations altogether.
+		delete (testResult as { annotations?: unknown }).annotations;
+
+		const mockSuite = { allTests: () => [testCase] } as Suite;
+		reporter.onBegin(config, mockSuite);
+		reporter.onTestBegin(testCase, testResult);
+		reporter.onTestEnd(testCase, testResult);
+		await reporter.onEnd({} as FullResult);
+
+		expect(sendSpans).toHaveBeenCalledTimes(1);
+		const testSpan = getRootTestSpan();
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_PROJECT_NAME);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_PROJECT_DEPENDENCIES);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_TAGS);
+		expect(testSpan.attributes).not.toHaveProperty(ATTR_TEST_ANNOTATIONS);
+	});
+
+	it("does not leak previous attempt annotations when merge-reports reuses test.annotations on a retry", async () => {
+		const reporter = new PlaywrightOpentelemetryReporter();
+		const config = buildConfig();
+		const testCase = buildTestCase({
+			title: "retried test",
+			projectName: "chromium",
+		});
+
+		const attempt0 = buildTestResult({
+			status: "failed",
+			retry: 0,
+			annotations: [{ type: "attempt-only", description: "failed once" }],
+		});
+		const attempt1 = buildTestResult({
+			status: "passed",
+			retry: 1,
+			annotations: [],
+		});
+		// Simulate Playwright's TeleReceiver behavior in merge-reports: attempt 0
+		// assigns test.annotations = attempt0.annotations, and retry 1 has no
+		// annotations payload so test.annotations still points to attempt0.annotations.
+		testCase.results = [attempt0, attempt1];
+		testCase.annotations = attempt0.annotations;
+
+		const mockSuite = { allTests: () => [testCase] } as Suite;
+		reporter.onBegin(config, mockSuite);
+		reporter.onTestEnd(testCase, attempt0);
+		reporter.onTestEnd(testCase, attempt1);
+		await reporter.onEnd({} as FullResult);
+
+		const [spans] = vi.mocked(sendSpans).mock.calls[0];
+		const testSpans = spans.filter((span) => span.name === TEST_SPAN_NAME);
+		expect(testSpans).toHaveLength(2);
+		expect(testSpans[0].attributes[ATTR_TEST_ANNOTATIONS]).toEqual([
+			"attempt-only: failed once",
+		]);
+		expect(testSpans[1].attributes).not.toHaveProperty(ATTR_TEST_ANNOTATIONS);
 	});
 });

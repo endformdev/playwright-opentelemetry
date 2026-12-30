@@ -43,6 +43,13 @@ export interface ConfigDefinition {
 	/** Output directory for the test project (used for trace file coordination) */
 	outputDir?: string;
 	version?: string;
+	projects?: Array<{
+		name?: string;
+		dependencies?: string[];
+		use?: {
+			playwrightOpentelemetry?: PlaywrightOpentelemetryConfig;
+		};
+	}>;
 }
 
 export interface TestDefinition {
@@ -50,6 +57,13 @@ export interface TestDefinition {
 	title: string;
 	titlePath?: string[];
 	expectedStatus?: "passed" | "failed" | "skipped" | "timedOut";
+	projectName?: string;
+	projectDependencies?: string[];
+	tags?: string[];
+	annotations?: Array<{
+		type: string;
+		description?: string;
+	}>;
 	location?: {
 		file: string;
 		line: number;
@@ -201,7 +215,7 @@ export async function runReporterTest({
 	const reporter = new PlaywrightOpentelemetryReporter();
 
 	// Build mock objects
-	const mergedConfig = buildConfig(config);
+	const mergedConfig = buildConfig(config, mergedPlaywrightOpentelemetry);
 	// Generate a unique test ID if not provided
 	const testId =
 		test.id ?? `test-${test.title.replace(/\s+/g, "-").toLowerCase()}`;
@@ -357,10 +371,19 @@ export function createMockRoute(
 	return createMockNetworkObjects(method, url, options).route;
 }
 
-export function buildConfig(def?: ConfigDefinition): FullConfig {
+export function buildConfig(
+	def?: ConfigDefinition,
+	playwrightOpentelemetry: PlaywrightOpentelemetryConfig = DEFAULT_PLAYWRIGHT_OPENTELEMETRY_CONFIG,
+): FullConfig {
 	return {
 		rootDir: def?.rootDir ?? DEFAULT_ROOT_DIR,
 		version: def?.version ?? DEFAULT_VERSION,
+		...(def?.projects !== undefined && {
+			projects: def.projects.map((project) => ({
+				...project,
+				use: project.use ?? { playwrightOpentelemetry },
+			})),
+		}),
 	} as FullConfig;
 }
 
@@ -371,7 +394,7 @@ export function buildTestCase(
 ): TestCase {
 	const titlePath = def.titlePath ?? [
 		"",
-		"chromium",
+		def.projectName ?? "chromium",
 		"test.spec.ts",
 		def.title,
 	];
@@ -382,6 +405,10 @@ export function buildTestCase(
 	// Create a mock parent suite with project info
 	const parentSuite = {
 		project: () => ({
+			...(def.projectName !== undefined && { name: def.projectName }),
+			...(def.projectDependencies !== undefined && {
+				dependencies: def.projectDependencies,
+			}),
 			outputDir,
 			use: {
 				playwrightOpentelemetry,
@@ -394,6 +421,8 @@ export function buildTestCase(
 		title: def.title,
 		titlePath: () => titlePath,
 		expectedStatus: def.expectedStatus ?? "passed",
+		...(def.tags !== undefined && { tags: def.tags }),
+		...(def.annotations !== undefined && { annotations: def.annotations }),
 		parent: parentSuite,
 		location: def.location
 			? {
