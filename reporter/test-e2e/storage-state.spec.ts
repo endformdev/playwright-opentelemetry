@@ -1,9 +1,27 @@
-import { expect } from "@playwright/test";
+import {
+	type Browser,
+	type BrowserContextOptions,
+	expect,
+} from "@playwright/test";
 import { test } from "../dist/fixture.mjs";
 
 // ./storage-state-reporter.ts verifies the OTLP trace ZIPs written for these
 // tests, including exact sanitized attributes, step call sites, and zero
-// leakage of cookie/localStorage names or values.
+// leakage of cookie names/values/domains or localStorage keys/values.
+
+function createContextWithoutAwait(
+	browser: Browser,
+	storageState: BrowserContextOptions["storageState"],
+) {
+	return browser.newContext({ storageState });
+}
+
+async function createContextInAsyncHelper(
+	browser: Browser,
+	storageState: BrowserContextOptions["storageState"],
+) {
+	return await browser.newContext({ storageState });
+}
 
 test("anonymous test has no storageState attributes", async ({ page }) => {
 	await page.setContent("<h1>Anonymous</h1>");
@@ -19,6 +37,19 @@ test.describe("test.use file path", () => {
 	});
 });
 
+test.describe("test.use contextOptions", () => {
+	test.use({
+		contextOptions: {
+			storageState: "./test-e2e/fixtures/override-auth.json",
+		},
+	});
+
+	test("test.use contextOptions storageState", async ({ page }) => {
+		await page.setContent("<h1>ContextOptions Auth</h1>");
+		await expect(page.getByRole("heading")).toHaveText("ContextOptions Auth");
+	});
+});
+
 test.describe("test.use inline object", () => {
 	test.use({
 		storageState: {
@@ -26,7 +57,7 @@ test.describe("test.use inline object", () => {
 				{
 					name: "inline_session",
 					value: "inline-cookie-sentinel",
-					domain: "inline.example.test",
+					domain: "inline-cookie-domain.internal.test",
 					path: "/",
 					expires: -1,
 					httpOnly: true,
@@ -59,7 +90,7 @@ test("custom browser.newContext storageState variants", async ({ browser }) => {
 				{
 					name: "custom_session",
 					value: "custom-cookie-sentinel",
-					domain: "custom.example.test",
+					domain: "custom-cookie-domain.internal.test",
 					path: "/",
 					expires: -1,
 					httpOnly: true,
@@ -69,7 +100,7 @@ test("custom browser.newContext storageState variants", async ({ browser }) => {
 				{
 					name: "custom_prefs",
 					value: "custom-prefs-sentinel",
-					domain: "custom.example.test",
+					domain: "custom-cookie-domain.internal.test",
 					path: "/",
 					expires: -1,
 					httpOnly: false,
@@ -99,5 +130,70 @@ test("custom browser.newContext storageState variants", async ({ browser }) => {
 		await emptyContext.close();
 		await inlineContext.close();
 		await fileContext.close();
+	}
+});
+
+test("browser.newPage, helpers, continuation line, and concurrent Promise.all storageState", async ({
+	browser,
+}) => {
+	const helperContext = await createContextWithoutAwait(
+		browser,
+		"./test-e2e/fixtures/override-auth.json",
+	);
+	const continuationContext = await browser.newContext({
+		storageState: { cookies: [], origins: [] },
+	});
+	const [multiA, multiB] = await Promise.all([
+		browser.newContext({
+			storageState: "./test-e2e/fixtures/override-auth.json",
+		}),
+		browser.newContext({
+			storageState: { cookies: [], origins: [] },
+		}),
+	]);
+	// Concurrent calls through the same helper where one succeeds (file) and
+	// one fails in RPC (invalid cookie) must never swap labels.
+	const [fileResult, failedInlineResult] = await Promise.allSettled([
+		createContextInAsyncHelper(
+			browser,
+			"./test-e2e/fixtures/override-auth.json",
+		),
+		createContextInAsyncHelper(browser, {
+			cookies: [
+				{
+					name: "broken_cookie",
+					value: "broken-cookie-sentinel",
+					domain: "",
+					path: "/",
+					expires: -1,
+					httpOnly: false,
+					secure: false,
+					sameSite: "Lax",
+				},
+			],
+			origins: [],
+		}),
+	]);
+	expect(fileResult.status).toBe("fulfilled");
+	expect(failedInlineResult.status).toBe("rejected");
+
+	const ownedPage = await browser.newPage({
+		storageState: "./test-e2e/fixtures/override-auth.json",
+	});
+	const regularPage = await helperContext.newPage();
+
+	try {
+		await ownedPage.setContent("<h1>Owned Page</h1>");
+		await expect(ownedPage.getByRole("heading")).toHaveText("Owned Page");
+	} finally {
+		await regularPage.close();
+		await ownedPage.close();
+		if (fileResult.status === "fulfilled") {
+			await fileResult.value.close();
+		}
+		await multiB.close();
+		await multiA.close();
+		await continuationContext.close();
+		await helperContext.close();
 	}
 });

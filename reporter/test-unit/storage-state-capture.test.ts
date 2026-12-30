@@ -50,16 +50,16 @@ function createBrowserClass() {
 function createCapturedBrowser() {
 	const FakeBrowser = createBrowserClass();
 	const browser = new FakeBrowser();
-	captureBrowserContextStorageState(browser as unknown as Browser);
+	captureBrowserContextStorageState(browser as unknown as Browser, ROOT_DIR);
 	return browser;
 }
 
-describe("Browser.newContext storageState capture", () => {
+describe("Browser.newContext / newPage storageState capture", () => {
 	afterEach(() => {
 		resetStorageStateCaptureForTest();
 	});
 
-	it("records sanitized storageState and call site for string path, inline object, empty reset, and inherited default", async () => {
+	it("records sanitized storageState, frames, and timing for string path, inline object, empty reset, and inherited default", async () => {
 		const browser = createCapturedBrowser();
 		const recording = startStorageStateRecording({
 			rootDir: ROOT_DIR,
@@ -73,7 +73,7 @@ describe("Browser.newContext storageState capture", () => {
 					{
 						name: "session",
 						value: "super-secret-cookie-value",
-						domain: "example.com",
+						domain: "cookie-secret.example.com",
 						path: "/",
 						expires: -1,
 						httpOnly: true,
@@ -96,64 +96,63 @@ describe("Browser.newContext storageState capture", () => {
 		await browser.newContext({ viewport: { width: 800, height: 600 } });
 
 		const captured = recording.stop();
-		expect(captured).toEqual([
-			{
+		expect(captured).toHaveLength(5);
+		expect(captured[0]).toEqual(
+			expect.objectContaining({
+				kind: "context",
 				storageState: { kind: "path", path: ".auth/admin.json" },
-				location: {
-					file: THIS_FILE,
-					line: expect.any(Number),
-					column: expect.any(Number),
-				},
-			},
-			{
+				failed: false,
+				startTimeMs: expect.any(Number),
+				endTimeMs: expect.any(Number),
+			}),
+		);
+		expect(captured[0].frames?.[0]).toEqual({
+			file: THIS_FILE,
+			line: expect.any(Number),
+			column: expect.any(Number),
+		});
+		expect(captured[1]).toEqual(
+			expect.objectContaining({
+				kind: "context",
 				storageState: {
 					kind: "inline",
 					cookieCount: 1,
 					origins: ["https://app.example.com"],
 				},
-				location: {
-					file: THIS_FILE,
-					line: expect.any(Number),
-					column: expect.any(Number),
-				},
-			},
-			{
-				storageState: { kind: "empty" },
-				location: {
-					file: THIS_FILE,
-					line: expect.any(Number),
-					column: expect.any(Number),
-				},
-			},
-			{
-				// Explicit `{ storageState: undefined }` opts out of defaultStorageState.
-				location: {
-					file: THIS_FILE,
-					line: expect.any(Number),
-					column: expect.any(Number),
-				},
-			},
-			{
-				// Omitted `storageState` inherits defaultStorageState just like Playwright.
-				storageState: { kind: "path", path: ".auth/default.json" },
-				location: {
-					file: THIS_FILE,
-					line: expect.any(Number),
-					column: expect.any(Number),
-				},
-			},
-		]);
-
-		// Verify consecutive call sites have increasing line numbers.
-		expect(captured[1].location!.line).toBeGreaterThan(
-			captured[0].location!.line,
+				failed: false,
+			}),
 		);
-		expect(captured[4].location!.line).toBe(captured[3].location!.line + 1);
+		expect(captured[2]).toEqual(
+			expect.objectContaining({
+				kind: "context",
+				storageState: { kind: "empty" },
+				failed: false,
+			}),
+		);
+		expect(captured[3]).toEqual(
+			expect.objectContaining({
+				kind: "context",
+				failed: false,
+			}),
+		);
+		expect(captured[3].storageState).toBeUndefined();
+		expect(captured[4]).toEqual(
+			expect.objectContaining({
+				kind: "context",
+				storageState: { kind: "path", path: ".auth/default.json" },
+				failed: false,
+			}),
+		);
 
-		// Verify zero secret leakage in captured metadata.
+		expect(captured[1].frames![0].line).toBeGreaterThan(
+			captured[0].frames![0].line,
+		);
+		expect(captured[4].frames![0].line).toBe(captured[3].frames![0].line + 1);
+
 		const serialized = JSON.stringify(captured);
 		expect(serialized).not.toContain("super-secret-cookie-value");
 		expect(serialized).not.toContain("super-secret-localstorage-value");
+		expect(serialized).not.toContain("cookie-secret.example.com");
 		expect(serialized).not.toContain('"session"');
 	});
 
@@ -165,73 +164,127 @@ describe("Browser.newContext storageState capture", () => {
 		recording.stop();
 
 		const frames = browser.stacks[0].split("\n").slice(1);
-		// newContext, wrapper with node: filename, this test.
 		expect(frames[1]).toContain(BROWSER_CONTEXT_WRAPPER_FILE);
 		expect(frames[2]).toContain("storage-state-capture.test.ts");
 		expect(browser.stacks[0]).not.toContain(
 			path.join("fixture", "storage-state-capture"),
 		);
+		expect(browser.stacks[0]).not.toContain(
+			path.join("fixture", "capture-utils"),
+		);
 	});
 
-	it("captures browser.newPage({ storageState }) calls that delegate to newContext()", async () => {
+	it("records browser.newPage({ storageState }) once as kind 'page' without double-recording newContext", async () => {
 		const browser = createCapturedBrowser();
 		const recording = startStorageStateRecording({ rootDir: ROOT_DIR });
 
 		await browser.newPage({ storageState: ".auth/member.json" });
 
-		expect(recording.stop()).toEqual([
-			{
+		const captured = recording.stop();
+		expect(captured).toHaveLength(1);
+		expect(captured[0]).toEqual(
+			expect.objectContaining({
+				kind: "page",
 				storageState: { kind: "path", path: ".auth/member.json" },
-				location: {
-					file: THIS_FILE,
-					line: expect.any(Number),
-					column: expect.any(Number),
-				},
-			},
-		]);
+				failed: false,
+			}),
+		);
+		expect(captured[0].frames?.[0].file).toBe(THIS_FILE);
 	});
 
-	it("hands back Playwright's own promise untouched and rethrows errors", async () => {
+	it("buffers contexts created before testTraceContext starts (e.g. beforeAll) and drains them into the next test", async () => {
+		const browser = createCapturedBrowser();
+
+		// Simulated beforeAll calls before startStorageStateRecording:
+		await browser.newContext();
+		await browser.newContext({ storageState: ".auth/setup.json" });
+
+		const recording = startStorageStateRecording({
+			rootDir: ROOT_DIR,
+			defaultStorageState: { kind: "path", path: ".auth/project.json" },
+		});
+		const captured = recording.stop();
+
+		expect(captured).toHaveLength(2);
+		expect(captured[0].storageState).toEqual({
+			kind: "path",
+			path: ".auth/project.json",
+		});
+		expect(captured[1].storageState).toEqual({
+			kind: "path",
+			path: ".auth/setup.json",
+		});
+
+		// Subsequent tests do not see the drained beforeAll entries again.
+		const nextRecording = startStorageStateRecording({ rootDir: ROOT_DIR });
+		expect(nextRecording.stop()).toEqual([]);
+	});
+
+	it("preserves resolved contexts and marks pre-RPC storageState read errors while rethrowing", async () => {
 		const FakeBrowser = createBrowserClass();
-		const promise = Promise.resolve({ options: undefined });
+		const createdContext = { options: undefined };
 		FakeBrowser.prototype.newContext = vi.fn(
-			() => promise,
+			async () => createdContext,
 		) as typeof FakeBrowser.prototype.newContext;
 		const browser = new FakeBrowser();
-		captureBrowserContextStorageState(browser as unknown as Browser);
+		captureBrowserContextStorageState(browser as unknown as Browser, ROOT_DIR);
 
-		expect(browser.newContext()).toBe(promise);
+		expect(await browser.newContext()).toBe(createdContext);
 
 		const recording = startStorageStateRecording({ rootDir: ROOT_DIR });
-		expect(browser.newContext({ storageState: ".auth/a.json" })).toBe(promise);
+		expect(await browser.newContext({ storageState: ".auth/a.json" })).toBe(
+			createdContext,
+		);
 		recording.stop();
 
 		const failing = createCapturedBrowser();
-		const error = new Error("ENOENT: missing storage state file");
-		failing.failure = error;
+		const readError = new Error(
+			"Error reading storage state from .auth/missing.json:\nENOENT",
+		);
+		failing.failure = readError;
+		const rpcError = new Error("browser.newContext: cookie domain invalid");
+
 		const failureRecording = startStorageStateRecording({ rootDir: ROOT_DIR });
 		await expect(
 			failing.newContext({ storageState: ".auth/missing.json" }),
-		).rejects.toBe(error);
-		expect(failureRecording.stop()).toHaveLength(1);
+		).rejects.toBe(readError);
+		failing.failure = rpcError;
+		await expect(
+			failing.newContext({ storageState: { cookies: [], origins: [] } }),
+		).rejects.toBe(rpcError);
+
+		const captured = failureRecording.stop();
+		expect(captured).toHaveLength(2);
+		expect(captured[0]).toEqual(
+			expect.objectContaining({ failed: true, failedBeforeRpc: true }),
+		);
+		expect(captured[1]).toEqual(expect.objectContaining({ failed: true }));
+		expect(captured[1].failedBeforeRpc).toBeUndefined();
 	});
 
 	it("wraps Browser prototype once and also supports plain mock browser objects", async () => {
 		const FakeBrowser = createBrowserClass();
 		const first = new FakeBrowser();
-		captureBrowserContextStorageState(first as unknown as Browser);
+		captureBrowserContextStorageState(first as unknown as Browser, ROOT_DIR);
 		const wrapped = FakeBrowser.prototype.newContext;
-		captureBrowserContextStorageState(new FakeBrowser() as unknown as Browser);
+		captureBrowserContextStorageState(
+			new FakeBrowser() as unknown as Browser,
+			ROOT_DIR,
+		);
 		expect(FakeBrowser.prototype.newContext).toBe(wrapped);
 
 		const plainBrowser = {
 			newContext: vi.fn(async (_options?: unknown) => ({})),
 		};
-		captureBrowserContextStorageState(plainBrowser as unknown as Browser);
+		captureBrowserContextStorageState(
+			plainBrowser as unknown as Browser,
+			ROOT_DIR,
+		);
 		const recording = startStorageStateRecording({ rootDir: ROOT_DIR });
 		await plainBrowser.newContext({ storageState: ".auth/plain.json" });
 		expect(recording.stop()).toEqual([
 			expect.objectContaining({
+				kind: "context",
 				storageState: { kind: "path", path: ".auth/plain.json" },
 			}),
 		]);
@@ -240,12 +293,12 @@ describe("Browser.newContext storageState capture", () => {
 
 describe("storageState handoff", () => {
 	const handoff: StorageStateHandoff = {
-		hasDefaultStorageState: true,
 		defaultStorageState: { kind: "path", path: ".auth/owner.json" },
 		contexts: [
 			{
+				kind: "context",
 				storageState: { kind: "path", path: ".auth/admin.json" },
-				location: { file: "auth.spec.ts", line: 10, column: 20 },
+				frames: [{ file: "auth.spec.ts", line: 10, column: 20 }],
 			},
 		],
 	};
@@ -318,8 +371,12 @@ describe("storageState handoff", () => {
 		const emptySignal = createTestInfo();
 		await handOffStorageState(
 			{
-				hasDefaultStorageState: false,
-				contexts: [{ location: { file: "a.spec.ts", line: 5, column: 10 } }],
+				contexts: [
+					{
+						kind: "context",
+						frames: [{ file: "a.spec.ts", line: 5, column: 10 }],
+					},
+				],
 			},
 			config,
 			{ trace: "on", testInfo: emptySignal.testInfo as never },
@@ -332,15 +389,6 @@ describe("storageState handoff", () => {
 			testInfo: notRetained.testInfo as never,
 		});
 		expect(notRetained.testInfo.attach).not.toHaveBeenCalled();
-
-		// Project override to undefined still hands off so reporter does not fall back.
-		const overrideToUndefined = createTestInfo();
-		await handOffStorageState(
-			{ hasDefaultStorageState: true, contexts: [] },
-			config,
-			{ trace: "on", testInfo: overrideToUndefined.testInfo as never },
-		);
-		expect(overrideToUndefined.testInfo.attach).toHaveBeenCalled();
 	});
 
 	it("warns instead of failing the test when storage fails", async () => {

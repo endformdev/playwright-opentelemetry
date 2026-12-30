@@ -3,7 +3,7 @@
 		{
 			"name": "override_session",
 			"value": "override-cookie-sentinel",
-			"domain": "override.example.test",
+			"domain": "override-cookie-domain.internal.test",
 			"path": "/",
 			"expires": -1,
 			"httpOnly": true,

@@ -1,11 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	ATTR_CODE_COLUMN_NUMBER,
-	ATTR_CODE_FILE_PATH,
-	ATTR_CODE_LINE_NUMBER,
-} from "../src/reporter/otel-attributes";
+import { ATTR_CODE_LINE_NUMBER } from "../src/reporter/otel-attributes";
 import {
 	ATTR_CONTEXT_STORAGE_STATE,
 	ATTR_CONTEXT_STORAGE_STATE_COOKIE_COUNT,
@@ -25,12 +21,12 @@ import {
 	type Span,
 } from "../src/shared/otel";
 import {
-	BROWSER_CONTEXT_WRAPPER_FILE,
 	STORAGE_STATE_ATTACHMENT_NAME,
 	type StorageStateHandoff,
 } from "../src/shared/storage-state";
 import {
 	DEFAULT_ROOT_DIR,
+	DEFAULT_START_TIME,
 	retainedTraceAttachment,
 	runReporterTest,
 	type StepDefinition,
@@ -44,6 +40,7 @@ vi.mock("../src/reporter/sender", () => ({
 import { sendSpans } from "../src/reporter/sender";
 
 const SPEC_FILE = "auth.spec.ts";
+const T0 = DEFAULT_START_TIME.getTime();
 
 function defaultContextHookStep(): StepDefinition {
 	return {
@@ -76,6 +73,26 @@ function createContextStep(
 	};
 }
 
+function createPageStep(
+	line: number,
+	extra: Partial<StepDefinition> = {},
+): StepDefinition {
+	return {
+		title: "Create page",
+		category: "pw:api",
+		location: { file: `${DEFAULT_ROOT_DIR}/${SPEC_FILE}`, line, column: 22 },
+		...extra,
+	};
+}
+
+function handoffAttachment(handoff: StorageStateHandoff) {
+	return {
+		name: STORAGE_STATE_ATTACHMENT_NAME,
+		contentType: "application/json",
+		body: Buffer.from(JSON.stringify(handoff)),
+	};
+}
+
 function testSpanOf(spans: Span[]): Span {
 	return spans.find((span) => span.name === TEST_SPAN_NAME)!;
 }
@@ -89,9 +106,12 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 		vi.clearAllMocks();
 	});
 
-	it("omits storageState attributes when unauthenticated", async () => {
+	it("omits storageState attributes when unauthenticated or when running without fixture handoff", async () => {
+		// Even if `project.use.storageState` is set, the reporter must not emit
+		// it without fixture handoff because it cannot see test-level overrides.
 		await runReporterTest({
-			test: { title: "anonymous test" },
+			projectUse: { storageState: ".auth/project.json" },
+			test: { title: "reporter-only test" },
 			result: {
 				steps: [defaultContextHookStep(), createContextStep(10)],
 			},
@@ -109,14 +129,18 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 		}
 	});
 
-	it("emits sanitized project-level file path on playwright.test and default Create context step", async () => {
+	it("emits default storageState on playwright.test and default Create context step", async () => {
 		await runReporterTest({
-			projectUse: {
-				storageState: `${DEFAULT_ROOT_DIR}/.auth/owner.json`,
-			},
-			test: { title: "project auth test" },
+			test: { title: "default auth test" },
 			result: {
 				steps: [defaultContextHookStep()],
+				attachments: [
+					retainedTraceAttachment(),
+					handoffAttachment({
+						defaultStorageState: { kind: "path", path: ".auth/owner.json" },
+						contexts: [],
+					}),
+				],
 			},
 		});
 
@@ -132,33 +156,22 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 		);
 	});
 
-	it("sanitizes inline project-level storageState with zero secret leakage in exported OTLP JSON", async () => {
+	it("emits inline storageState summary with zero secret leakage in exported OTLP JSON", async () => {
 		await runReporterTest({
-			projectUse: {
-				contextOptions: {
-					storageState: {
-						cookies: [
-							{
-								name: "auth_session",
-								value: "top-secret-cookie-val",
-								domain: "app.example.com",
-								path: "/",
-							},
-						],
-						origins: [
-							{
-								origin: "https://user:pass@app.example.com/login?secret=1",
-								localStorage: [
-									{ name: "jwt_key", value: "top-secret-localstorage-val" },
-								],
-							},
-						],
-					},
-				},
-			},
-			test: { title: "inline project auth" },
+			test: { title: "inline auth" },
 			result: {
 				steps: [defaultContextHookStep()],
+				attachments: [
+					retainedTraceAttachment(),
+					handoffAttachment({
+						defaultStorageState: {
+							kind: "inline",
+							cookieCount: 1,
+							origins: ["https://user:pass@app.example.com/login?secret=1"],
+						},
+						contexts: [],
+					}),
+				],
 			},
 		});
 
@@ -172,25 +185,11 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 		);
 
 		const otlpJson = JSON.stringify(buildOtlpRequest(spans, "1.65.0"));
-		for (const secret of [
-			"auth_session",
-			"top-secret-cookie-val",
-			"jwt_key",
-			"top-secret-localstorage-val",
-			"user:pass",
-			"secret=1",
-		]) {
-			expect(otlpJson).not.toContain(secret);
-		}
+		expect(otlpJson).not.toContain("user:pass");
+		expect(otlpJson).not.toContain("secret=1");
 	});
 
-	it("honors fixture handoff overrides including empty reset and explicit undefined", async () => {
-		// Case 1: test.use({ storageState: { cookies: [], origins: [] } })
-		const emptyReset: StorageStateHandoff = {
-			hasDefaultStorageState: true,
-			defaultStorageState: { kind: "empty" },
-			contexts: [],
-		};
+	it("emits empty reset on playwright.test and default Create context step", async () => {
 		await runReporterTest({
 			projectUse: { storageState: ".auth/owner.json" },
 			test: { title: "empty reset test" },
@@ -198,184 +197,212 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 				steps: [defaultContextHookStep()],
 				attachments: [
 					retainedTraceAttachment(),
-					{
-						name: STORAGE_STATE_ATTACHMENT_NAME,
-						contentType: "application/json",
-						body: Buffer.from(JSON.stringify(emptyReset)),
-					},
+					handoffAttachment({
+						defaultStorageState: { kind: "empty" },
+						contexts: [],
+					}),
 				],
 			},
 		});
-		const resetSpans: Span[] = vi.mocked(sendSpans).mock.calls[0][0];
-		expect(testSpanOf(resetSpans).attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
+		const spans: Span[] = vi.mocked(sendSpans).mock.calls[0][0];
+		expect(testSpanOf(spans).attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
 			"empty",
 		);
 		expect(
-			stepSpansOf(resetSpans).find(
+			stepSpansOf(spans).find(
 				(span) => span.attributes["test.step.title"] === "Create context",
 			)!.attributes[ATTR_CONTEXT_STORAGE_STATE],
 		).toBe("empty");
-
-		// Case 2: test.use({ storageState: undefined }) overrides project default
-		vi.clearAllMocks();
-		const undefinedReset: StorageStateHandoff = {
-			hasDefaultStorageState: true,
-			contexts: [],
-		};
-		await runReporterTest({
-			projectUse: { storageState: ".auth/owner.json" },
-			test: { title: "undefined reset test" },
-			result: {
-				steps: [defaultContextHookStep()],
-				attachments: [
-					retainedTraceAttachment(),
-					{
-						name: STORAGE_STATE_ATTACHMENT_NAME,
-						contentType: "application/json",
-						body: Buffer.from(JSON.stringify(undefinedReset)),
-					},
-				],
-			},
-		});
-		const undefinedSpans: Span[] = vi.mocked(sendSpans).mock.calls[0][0];
-		expect(testSpanOf(undefinedSpans).attributes).not.toHaveProperty(
-			ATTR_CONTEXT_STORAGE_STATE,
-		);
-		expect(
-			stepSpansOf(undefinedSpans).find(
-				(span) => span.attributes["test.step.title"] === "Create context",
-			)!.attributes,
-		).not.toHaveProperty(ATTR_CONTEXT_STORAGE_STATE);
 	});
 
-	it("attaches custom browser.newContext({ storageState }) metadata to matching Create context steps", async () => {
+	it("pairs concurrent Promise.all calls on the same line by failure status and settlement time without swapping", async () => {
 		const handoff: StorageStateHandoff = {
-			hasDefaultStorageState: true,
-			defaultStorageState: { kind: "path", path: ".auth/owner.json" },
 			contexts: [
+				// Call 1 (started first, file path): succeeded later (T0 + 250)
 				{
+					kind: "context",
 					storageState: { kind: "path", path: ".auth/admin.json" },
-					location: { file: SPEC_FILE, line: 15, column: 22 },
+					frames: [{ file: SPEC_FILE, line: 10, column: 30 }],
+					startTimeMs: T0 + 100,
+					endTimeMs: T0 + 250,
+					failed: false,
 				},
+				// Call 2 (started second, inline): failed earlier (T0 + 130)
 				{
+					kind: "context",
 					storageState: {
 						kind: "inline",
-						cookieCount: 3,
-						origins: ["https://billing.example.com"],
+						cookieCount: 1,
+						origins: ["https://app.example.com"],
 					},
-					location: { file: SPEC_FILE, line: 20, column: 22 },
+					frames: [{ file: SPEC_FILE, line: 10, column: 30 }],
+					startTimeMs: T0 + 100,
+					endTimeMs: T0 + 130,
+					failed: true,
 				},
+				// Call 3 (concurrent success, file path): settled at T0 + 480
 				{
-					// Same line as next call (e.g. loop/helper): paired in order!
-					location: { file: SPEC_FILE, line: 25, column: 22 },
+					kind: "context",
+					storageState: { kind: "path", path: ".auth/owner.json" },
+					frames: [{ file: SPEC_FILE, line: 20, column: 30 }],
+					startTimeMs: T0 + 300,
+					endTimeMs: T0 + 480,
+					failed: false,
 				},
+				// Call 4 (concurrent success, inline): RPC ran first, settled at T0 + 360
 				{
+					kind: "context",
 					storageState: { kind: "empty" },
-					location: { file: SPEC_FILE, line: 25, column: 22 },
+					frames: [{ file: SPEC_FILE, line: 20, column: 30 }],
+					startTimeMs: T0 + 300,
+					endTimeMs: T0 + 360,
+					failed: false,
 				},
 			],
 		};
 
 		await runReporterTest({
-			projectUse: { storageState: ".auth/owner.json" },
-			test: { title: "multi-context auth" },
+			test: { title: "concurrent helper contexts" },
 			result: {
 				steps: [
-					defaultContextHookStep(),
-					createContextStep(15),
-					createContextStep(20, { title: "browser.newContext" }),
-					createContextStep(25),
-					createContextStep(25),
+					// Playwright emitted the fast-failing inline step BEFORE the file-path step:
+					createContextStep(10, {
+						startTime: new Date(T0 + 105),
+						duration: 25,
+						error: { message: "invalid cookie" },
+					}),
+					createContextStep(10, {
+						startTime: new Date(T0 + 120),
+						duration: 130,
+					}),
+					// Both succeeded concurrently, inline RPC finished at T0 + 360 first:
+					createContextStep(20, {
+						startTime: new Date(T0 + 305),
+						duration: 55,
+					}),
+					createContextStep(20, {
+						startTime: new Date(T0 + 330),
+						duration: 150,
+					}),
 				],
-				attachments: [
-					retainedTraceAttachment(),
-					{
-						name: STORAGE_STATE_ATTACHMENT_NAME,
-						contentType: "application/json",
-						body: Buffer.from(JSON.stringify(handoff)),
-					},
-				],
+				attachments: [retainedTraceAttachment(), handoffAttachment(handoff)],
 			},
 		});
 
-		const spans: Span[] = vi.mocked(sendSpans).mock.calls[0][0];
-		expect(testSpanOf(spans).attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
-			".auth/owner.json",
-		);
-
-		const contextSteps = stepSpansOf(spans).filter(
-			(span) =>
-				span.attributes["test.step.title"] === "Create context" ||
-				span.attributes["test.step.title"] === "browser.newContext",
-		);
-		expect(contextSteps).toHaveLength(5);
-		expect(contextSteps[0].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
-			".auth/owner.json",
-		);
-		expect(contextSteps[1].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
-			".auth/admin.json",
-		);
-		expect(contextSteps[2].attributes).toEqual(
-			expect.objectContaining({
-				[ATTR_CONTEXT_STORAGE_STATE]: "inline",
-				[ATTR_CONTEXT_STORAGE_STATE_COOKIE_COUNT]: 3,
-				[ATTR_CONTEXT_STORAGE_STATE_ORIGINS]: ["https://billing.example.com"],
-			}),
-		);
-		expect(contextSteps[3].attributes).not.toHaveProperty(
-			ATTR_CONTEXT_STORAGE_STATE,
-		);
-		expect(contextSteps[4].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
-			"empty",
-		);
+		const contextSteps = stepSpansOf(vi.mocked(sendSpans).mock.calls[0][0]);
+		expect(
+			contextSteps.map((span) => span.attributes[ATTR_CONTEXT_STORAGE_STATE]),
+		).toEqual(["inline", ".auth/admin.json", "empty", ".auth/owner.json"]);
 	});
 
-	it("recovers call site and warns once if Playwright reports the wrapper file as step location", async () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		const wrapperLocation = {
-			file: BROWSER_CONTEXT_WRAPPER_FILE,
-			line: 5,
-			column: 20,
-		};
+	it("skips pre-RPC failures and separates browser.newPage from browser.newContext", async () => {
 		const handoff: StorageStateHandoff = {
-			hasDefaultStorageState: false,
 			contexts: [
+				// Pre-RPC file read error (no Playwright step created) must be ignored:
 				{
-					storageState: { kind: "path", path: ".auth/admin.json" },
-					location: { file: SPEC_FILE, line: 33, column: 18 },
+					kind: "context",
+					storageState: { kind: "path", path: ".auth/missing.json" },
+					frames: [{ file: SPEC_FILE, line: 15, column: 22 }],
+					startTimeMs: T0 + 100,
+					endTimeMs: T0 + 105,
+					failed: true,
+					failedBeforeRpc: true,
+				},
+				// browser.newPage() creates a Create page step, never claimed by Create context:
+				{
+					kind: "page",
+					storageState: { kind: "path", path: ".auth/page-auth.json" },
+					frames: [{ file: SPEC_FILE, line: 15, column: 22 }],
+					startTimeMs: T0 + 110,
+					endTimeMs: T0 + 160,
+					failed: false,
+				},
+				// Anonymous browser.newContext({ storageState: undefined }) on same line:
+				{
+					kind: "context",
+					frames: [{ file: SPEC_FILE, line: 15, column: 45 }],
+					startTimeMs: T0 + 170,
+					endTimeMs: T0 + 210,
+					failed: false,
 				},
 			],
 		};
 
 		await runReporterTest({
-			test: { title: "visible wrapper fallback" },
+			test: { title: "newPage and pre-RPC isolation" },
 			result: {
-				steps: [createContextStep(0, { location: wrapperLocation })],
-				attachments: [
-					retainedTraceAttachment(),
-					{
-						name: STORAGE_STATE_ATTACHMENT_NAME,
-						contentType: "application/json",
-						body: Buffer.from(JSON.stringify(handoff)),
-					},
+				steps: [
+					createPageStep(15, { startTime: new Date(T0 + 112), duration: 48 }),
+					createContextStep(15, {
+						startTime: new Date(T0 + 172),
+						duration: 38,
+					}),
+					// Regular context.newPage() on another line gets no storageState:
+					createPageStep(40, { startTime: new Date(T0 + 250), duration: 30 }),
 				],
+				attachments: [retainedTraceAttachment(), handoffAttachment(handoff)],
 			},
 		});
 
-		const spans: Span[] = vi.mocked(sendSpans).mock.calls[0][0];
-		const [step] = stepSpansOf(spans);
-		expect(step.attributes).toEqual(
-			expect.objectContaining({
-				[ATTR_CODE_FILE_PATH]: SPEC_FILE,
-				[ATTR_CODE_LINE_NUMBER]: 33,
-				[ATTR_CODE_COLUMN_NUMBER]: 18,
-				[ATTR_CONTEXT_STORAGE_STATE]: ".auth/admin.json",
-			}),
+		const steps = stepSpansOf(vi.mocked(sendSpans).mock.calls[0][0]);
+		expect(steps[0].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
+			".auth/page-auth.json",
 		);
-		expect(warn).toHaveBeenCalledWith(
-			expect.stringContaining("context wrapper as the location"),
+		expect(steps[1].attributes).not.toHaveProperty(ATTR_CONTEXT_STORAGE_STATE);
+		expect(steps[2].attributes).not.toHaveProperty(ATTR_CONTEXT_STORAGE_STATE);
+	});
+
+	it("matches helpers returning without await and multi-line await expressions", async () => {
+		const handoff: StorageStateHandoff = {
+			contexts: [
+				// Sync helper at line 5 called from test at line 30:
+				{
+					kind: "context",
+					storageState: { kind: "path", path: ".auth/helper.json" },
+					frames: [
+						{ file: SPEC_FILE, line: 5, column: 18 },
+						{ file: SPEC_FILE, line: 30, column: 19 },
+					],
+					startTimeMs: T0 + 100,
+					endTimeMs: T0 + 150,
+					failed: false,
+				},
+				// Multi-line `await Promise.all([` at line 40 with call at line 42:
+				{
+					kind: "context",
+					storageState: { kind: "path", path: ".auth/multiline.json" },
+					frames: [{ file: SPEC_FILE, line: 42, column: 12 }],
+					startTimeMs: T0 + 200,
+					endTimeMs: T0 + 250,
+					failed: false,
+				},
+			],
+		};
+
+		await runReporterTest({
+			test: { title: "helper and multiline matching" },
+			result: {
+				steps: [
+					createContextStep(30, {
+						startTime: new Date(T0 + 102),
+						duration: 48,
+					}),
+					createContextStep(40, {
+						startTime: new Date(T0 + 202),
+						duration: 48,
+					}),
+				],
+				attachments: [retainedTraceAttachment(), handoffAttachment(handoff)],
+			},
+		});
+
+		const steps = stepSpansOf(vi.mocked(sendSpans).mock.calls[0][0]);
+		expect(steps[0].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
+			".auth/helper.json",
 		);
-		warn.mockRestore();
+		expect(steps[1].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
+			".auth/multiline.json",
+		);
 	});
 
 	it("reads storageState handoff from the attempt's handoff directory", async () => {
@@ -392,12 +419,12 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 		await fs.writeFile(
 			path.join(dir, STORAGE_STATE_HANDOFF_FILE),
 			JSON.stringify({
-				hasDefaultStorageState: true,
 				defaultStorageState: { kind: "path", path: ".auth/handoff.json" },
 				contexts: [
 					{
+						kind: "context",
 						storageState: { kind: "path", path: ".auth/custom.json" },
-						location: { file: SPEC_FILE, line: 42, column: 22 },
+						frames: [{ file: SPEC_FILE, line: 42, column: 22 }],
 					},
 				],
 			} satisfies StorageStateHandoff),
@@ -425,52 +452,11 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 		);
 	});
 
-	it("matches same-line Create context steps when Playwright reports the await column instead of the call column", async () => {
-		const handoff: StorageStateHandoff = {
-			hasDefaultStorageState: false,
-			contexts: [
-				{
-					storageState: { kind: "path", path: ".auth/admin.json" },
-					// Synchronous `.newContext(` column differs from V8 async `await` column.
-					location: { file: SPEC_FILE, line: 18, column: 36 },
-				},
-			],
-		};
-
-		await runReporterTest({
-			test: { title: "async await column" },
-			result: {
-				steps: [
-					createContextStep(18, {
-						location: {
-							file: `${DEFAULT_ROOT_DIR}/${SPEC_FILE}`,
-							line: 18,
-							column: 22,
-						},
-					}),
-				],
-				attachments: [
-					retainedTraceAttachment(),
-					{
-						name: STORAGE_STATE_ATTACHMENT_NAME,
-						contentType: "application/json",
-						body: Buffer.from(JSON.stringify(handoff)),
-					},
-				],
-			},
-		});
-
-		const spans: Span[] = vi.mocked(sendSpans).mock.calls[0][0];
-		expect(stepSpansOf(spans)[0].attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
-			".auth/admin.json",
-		);
-	});
-
-	it("ignores malformed storageState handoff and falls back to project config", async () => {
+	it("ignores malformed storageState handoff with a warning", async () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
 		await runReporterTest({
-			projectUse: { storageState: ".auth/fallback.json" },
+			projectUse: { storageState: ".auth/project.json" },
 			test: { title: "invalid handoff" },
 			result: {
 				attachments: [
@@ -485,8 +471,8 @@ describe("PlaywrightOpentelemetryReporter - storageState signals", () => {
 		});
 
 		const spans: Span[] = vi.mocked(sendSpans).mock.calls[0][0];
-		expect(testSpanOf(spans).attributes[ATTR_CONTEXT_STORAGE_STATE]).toBe(
-			".auth/fallback.json",
+		expect(testSpanOf(spans).attributes).not.toHaveProperty(
+			ATTR_CONTEXT_STORAGE_STATE,
 		);
 		expect(warn).toHaveBeenCalledWith(
 			expect.stringContaining(

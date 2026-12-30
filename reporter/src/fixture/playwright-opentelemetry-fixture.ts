@@ -8,7 +8,6 @@ import {
 } from "../shared/config";
 import {
 	type CapturedBrowserContextStorageState,
-	getProjectRawStorageState,
 	sanitizeStorageState,
 } from "../shared/storage-state";
 import {
@@ -30,6 +29,7 @@ import { ScreencastCapture } from "./screencast-capture";
 import { handOffScreenshots, shouldCaptureScreenshots } from "./screenshots";
 import {
 	captureBrowserContextStorageState,
+	clearPendingBeforeTestContexts,
 	handOffStorageState,
 	startStorageStateRecording,
 } from "./storage-state-capture";
@@ -122,6 +122,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					_playwrightOpentelemetryLiveContexts,
 				},
 				use,
+				workerInfo,
 			) => {
 				const trackLiveContext = (context: BrowserContext) => {
 					if (_playwrightOpentelemetryLiveContexts.has(context)) {
@@ -144,9 +145,10 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					}
 				};
 				browser.on("context", onContext);
-				captureBrowserContextStorageState(browser);
+				captureBrowserContextStorageState(browser, workerInfo.config.rootDir);
 				await use(browser);
 				browser.off("context", onContext);
+				clearPendingBeforeTestContexts();
 				_playwrightOpentelemetryLiveContexts.clear();
 			},
 			{ scope: "worker" },
@@ -177,8 +179,6 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					storageState,
 					testInfo.config.rootDir,
 				);
-				const projectHadStorageState =
-					getProjectRawStorageState(testInfo.project) !== undefined;
 				const apiRequests = startApiRequestRecording({
 					rootDir: testInfo.config.rootDir,
 					traceId: config.propagateTraceHeaders
@@ -213,8 +213,6 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				await handOffApiRequests(requests, config, { trace, testInfo });
 				await handOffStorageState(
 					{
-						hasDefaultStorageState:
-							defaultStorageState !== undefined || projectHadStorageState,
 						...(defaultStorageState !== undefined && { defaultStorageState }),
 						contexts: capturedContexts,
 					},

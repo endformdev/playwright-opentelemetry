@@ -3,17 +3,18 @@ import type { SpanAttributeValue } from "./otel";
 
 /**
  * Sanitized `storageState` metadata for the test's default context and any
- * custom `browser.newContext()` calls. The fixture sanitizes before storing,
- * so cookie values, localStorage entries, and auth tokens never enter handoff
- * files, test attachments, or OTLP spans.
+ * custom `browser.newContext()` / `browser.newPage()` calls. The fixture
+ * sanitizes before storing, so cookie values, localStorage entries, and auth
+ * tokens never enter handoff files, test attachments, or OTLP spans.
  */
 export const STORAGE_STATE_ATTACHMENT_NAME =
 	"playwright-opentelemetry-storage-state";
 
 /**
- * The file name the fixture gives its wrapper around `Browser.newContext`.
- * Playwright skips frames of Node's own modules when locating a step, so the
- * `Create context` step still points at the test's line, not at the wrapper.
+ * The file name the fixture gives its wrappers around `Browser.newContext` and
+ * `Browser.newPage`. Playwright skips frames of Node's own modules when
+ * locating a step, so the step still points at the test's line, not at the
+ * wrapper.
  */
 export const BROWSER_CONTEXT_WRAPPER_FILE =
 	"node:playwright-opentelemetry/browser-context";
@@ -36,113 +37,131 @@ export interface BrowserContextLocation {
 	column: number;
 }
 
+export type BrowserContextCallKind = "context" | "page";
+
 export interface CapturedBrowserContextStorageState {
+	/** Whether the call was `browser.newContext()` or `browser.newPage()`. */
+	kind: BrowserContextCallKind;
 	/**
-	 * Sanitized `storageState` for this `browser.newContext()` call, or
-	 * `undefined` when the call explicitly had no `storageState`.
+	 * Sanitized `storageState` for this call, or `undefined` when the call
+	 * explicitly had no `storageState` (e.g. `{ storageState: undefined }`).
 	 */
 	storageState?: SanitizedStorageState;
 	/**
-	 * Where the test made the call, relative to Playwright's `rootDir`.
+	 * User call-stack frames (innermost first) outside Playwright packages,
+	 * relative to Playwright's `rootDir`.
 	 */
-	location?: BrowserContextLocation;
+	frames?: BrowserContextLocation[];
+	/** Epoch ms when the call started. */
+	startTimeMs?: number;
+	/** Epoch ms when the call settled. */
+	endTimeMs?: number;
+	/** Whether the call rejected. */
+	failed?: boolean;
+	/**
+	 * True when Playwright threw while reading `storageState` before sending the
+	 * RPC, so no Playwright step was created for this call.
+	 */
+	failedBeforeRpc?: boolean;
 }
 
 export interface StorageStateHandoff {
-	/**
-	 * Set when the fixture resolved the test's default `storageState`, so an
-	 * explicit `test.use({ storageState: undefined })` overrides a project-level
-	 * `use.storageState` instead of falling back to it.
-	 */
-	hasDefaultStorageState?: boolean;
 	defaultStorageState?: SanitizedStorageState;
 	contexts: CapturedBrowserContextStorageState[];
 }
 
+const MAX_STORAGE_STATE_PATH_LENGTH = 512;
 const WINDOWS_ABSOLUTE_PATH = /^(?:[a-zA-Z]:[/\\]|\\\\)/;
-
-/**
- * Reads the raw `storageState` configured on a Playwright project's `use`
- * options, checking both `use.storageState` and `use.contextOptions.storageState`.
- */
-export function getProjectRawStorageState(project: unknown): unknown {
-	const use = (
-		project as
-			| {
-					use?: {
-						storageState?: unknown;
-						contextOptions?: { storageState?: unknown };
-					};
-			  }
-			| undefined
-	)?.use;
-	if (!use) {
-		return undefined;
-	}
-	return use.storageState !== undefined
-		? use.storageState
-		: use.contextOptions?.storageState;
-}
+// Matches any URL scheme (e.g. `file:`, `https:`, `data:`) while excluding a
+// single-letter Windows drive prefix like `C:\...` or `C:/...`.
+const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]+:/;
+// Reject control characters, JSON/object delimiters, quotes, and URL query/auth chars.
+const UNSAFE_PATH_CHAR_PATTERN = /[\u0000-\u001f\u007f{}"'?#@]/;
 
 /**
  * Converts a Playwright `storageState` option (file path or inline object)
- * into a strictly sanitized summary. Never retains cookie names/values,
- * localStorage/sessionStorage/IndexedDB entries, WebAuthn credentials, or
- * absolute host paths outside `rootDir`.
+ * into a strictly sanitized summary. Never throws and never retains cookie
+ * names/values/domains/paths, localStorage/sessionStorage/IndexedDB entries,
+ * WebAuthn credentials, URLs/JSON payloads, or host paths outside `rootDir`.
  */
 export function sanitizeStorageState(
 	value: unknown,
 	rootDir?: string,
 ): SanitizedStorageState | undefined {
-	if (typeof value === "string") {
-		const sanitizedPath = sanitizeStorageStatePath(value, rootDir);
-		return sanitizedPath ? { kind: "path", path: sanitizedPath } : undefined;
-	}
+	try {
+		if (typeof value === "string") {
+			const sanitizedPath = sanitizeStorageStatePath(value, rootDir);
+			return sanitizedPath ? { kind: "path", path: sanitizedPath } : undefined;
+		}
 
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) {
+			return undefined;
+		}
+
+		const record = value as Record<string, unknown>;
+		const hasKnownField =
+			"cookies" in record || "origins" in record || "credentials" in record;
+		if (!hasKnownField) {
+			return undefined;
+		}
+
+		const cookieCount = Array.isArray(record.cookies)
+			? record.cookies.length
+			: 0;
+		const rawOrigins = Array.isArray(record.origins) ? record.origins : [];
+		const credentialCount = Array.isArray(record.credentials)
+			? record.credentials.length
+			: 0;
+
+		if (cookieCount === 0 && rawOrigins.length === 0 && credentialCount === 0) {
+			return { kind: "empty" };
+		}
+
+		const origins = sanitizeOrigins(rawOrigins);
+		return { kind: "inline", cookieCount, origins };
+	} catch {
+		// Exotic objects with throwing getters must never fail the test.
 		return undefined;
 	}
-
-	const record = value as Record<string, unknown>;
-	const hasKnownField =
-		"cookies" in record || "origins" in record || "credentials" in record;
-	if (!hasKnownField) {
-		return undefined;
-	}
-
-	const cookieCount = Array.isArray(record.cookies) ? record.cookies.length : 0;
-	const rawOrigins = Array.isArray(record.origins) ? record.origins : [];
-	const credentialCount = Array.isArray(record.credentials)
-		? record.credentials.length
-		: 0;
-
-	if (cookieCount === 0 && rawOrigins.length === 0 && credentialCount === 0) {
-		return { kind: "empty" };
-	}
-
-	const origins = sanitizeOrigins(rawOrigins);
-	return { kind: "inline", cookieCount, origins };
 }
 
 /**
  * Normalizes a `storageState` file path for OTLP export:
- * - Paths inside `rootDir` become relative to `rootDir` with forward slashes.
- * - Absolute paths outside `rootDir` (or when `rootDir` is unknown) are reduced
- *   to their basename so host filesystem details are never leaked.
- * - Relative paths are normalized with forward slashes (and made relative to
- *   `rootDir` when they resolve inside it).
+ * - Rejects empty strings, overly long strings, control characters, URL
+ *   schemes, and JSON/query/auth characters.
+ * - Paths resolving inside `rootDir` become relative to `rootDir` with forward
+ *   slashes.
+ * - Clean relative paths without upward `..` traversal stay normalized with
+ *   forward slashes (e.g. `.auth/owner.json`).
+ * - Absolute paths or `..`-traversing paths outside `rootDir` (or when
+ *   `rootDir` is unknown) are reduced to their safe basename so host
+ *   filesystem details are never leaked.
  */
 export function sanitizeStorageStatePath(
 	rawPath: string,
 	rootDir?: string,
 ): string | undefined {
-	if (rawPath.trim() === "") {
+	if (
+		rawPath.trim() === "" ||
+		rawPath.length > MAX_STORAGE_STATE_PATH_LENGTH ||
+		UNSAFE_PATH_CHAR_PATTERN.test(rawPath)
+	) {
 		return undefined;
 	}
 
 	const isWinAbsolute = WINDOWS_ABSOLUTE_PATH.test(rawPath);
+	if (!isWinAbsolute && URL_SCHEME_PATTERN.test(rawPath)) {
+		return undefined;
+	}
+
 	const isPosixAbsolute = rawPath.startsWith("/");
-	if (isWinAbsolute || isPosixAbsolute || path.isAbsolute(rawPath)) {
+	const isLeadingBackslash = rawPath.startsWith("\\");
+	if (
+		isWinAbsolute ||
+		isPosixAbsolute ||
+		isLeadingBackslash ||
+		path.isAbsolute(rawPath)
+	) {
 		const relativeToRoot = relativeIfInsideRoot(rawPath, rootDir);
 		if (relativeToRoot) {
 			return relativeToRoot;
@@ -152,7 +171,7 @@ export function sanitizeStorageStatePath(
 
 	// Relative path: if resolving against cwd lands inside rootDir, express it
 	// relative to rootDir so e.g. `test-e2e/.auth/owner.json` becomes
-	// `.auth/owner.json`. Otherwise keep the normalized relative path.
+	// `.auth/owner.json`.
 	if (rootDir && path.isAbsolute(rootDir)) {
 		const resolved = path.resolve(rawPath);
 		const relativeToRoot = relativeIfInsideRoot(resolved, rootDir);
@@ -162,8 +181,13 @@ export function sanitizeStorageStatePath(
 	}
 
 	const normalized = path.posix.normalize(toForwardSlashes(rawPath));
-	if (normalized === "" || normalized === ".") {
+	if (normalized === "" || normalized === "." || normalized === "..") {
 		return undefined;
+	}
+	// Any relative traversal escaping upward outside `rootDir` is reduced to its
+	// basename so parent host directory names are never leaked.
+	if (normalized.startsWith("../")) {
+		return safeBasename(normalized);
 	}
 	return normalized;
 }
@@ -197,23 +221,27 @@ export function storageStateAttributes(
  * the fixture.
  */
 export function parseStorageStateHandoff(body: string): StorageStateHandoff {
-	const parsed = JSON.parse(body) as Partial<StorageStateHandoff> | null;
+	const parsed: unknown = JSON.parse(body);
 	if (
 		typeof parsed !== "object" ||
 		parsed === null ||
 		Array.isArray(parsed) ||
-		!Array.isArray(parsed.contexts)
+		!Array.isArray((parsed as Record<string, unknown>).contexts)
 	) {
 		throw new Error("expected {contexts: [...]}");
 	}
+	const parsedRecord = parsed as Record<string, unknown>;
+	const rawContexts = parsedRecord.contexts as unknown[];
 
 	const contexts: CapturedBrowserContextStorageState[] = [];
-	for (const entry of parsed.contexts) {
+	for (const entry of rawContexts) {
 		if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
 			continue;
 		}
 		const record = entry as Record<string, unknown>;
-		const location = parseLocation(record.location);
+		const kind: BrowserContextCallKind =
+			record.kind === "page" ? "page" : "context";
+		const frames = parseFrames(record.frames);
 		const storageState =
 			record.storageState === undefined
 				? undefined
@@ -222,18 +250,26 @@ export function parseStorageStateHandoff(body: string): StorageStateHandoff {
 			continue;
 		}
 		contexts.push({
+			kind,
 			...(storageState !== undefined && { storageState }),
-			...(location !== undefined && { location }),
+			...(frames !== undefined && { frames }),
+			...(typeof record.startTimeMs === "number" &&
+				Number.isFinite(record.startTimeMs) && {
+					startTimeMs: record.startTimeMs,
+				}),
+			...(typeof record.endTimeMs === "number" &&
+				Number.isFinite(record.endTimeMs) && { endTimeMs: record.endTimeMs }),
+			...(typeof record.failed === "boolean" && { failed: record.failed }),
+			...(record.failedBeforeRpc === true && { failedBeforeRpc: true }),
 		});
 	}
 
 	const defaultStorageState =
-		parsed.defaultStorageState === undefined
+		parsedRecord.defaultStorageState === undefined
 			? undefined
-			: parseSanitizedStorageState(parsed.defaultStorageState);
+			: parseSanitizedStorageState(parsedRecord.defaultStorageState);
 
 	return {
-		hasDefaultStorageState: parsed.hasDefaultStorageState === true,
 		...(defaultStorageState !== undefined && { defaultStorageState }),
 		contexts,
 	};
@@ -264,6 +300,20 @@ function parseSanitizedStorageState(
 		return { kind: "inline", cookieCount: record.cookieCount, origins };
 	}
 	return undefined;
+}
+
+function parseFrames(value: unknown): BrowserContextLocation[] | undefined {
+	if (!Array.isArray(value)) {
+		return undefined;
+	}
+	const frames: BrowserContextLocation[] = [];
+	for (const item of value) {
+		const parsed = parseLocation(item);
+		if (parsed) {
+			frames.push(parsed);
+		}
+	}
+	return frames.length > 0 ? frames : undefined;
 }
 
 function parseLocation(value: unknown): BrowserContextLocation | undefined {
@@ -367,7 +417,13 @@ function safeBasename(rawPath: string): string | undefined {
 	const trimmed = toForwardSlashes(rawPath).replace(/\/+$/, "");
 	const lastSlash = trimmed.lastIndexOf("/");
 	const base = lastSlash === -1 ? trimmed : trimmed.slice(lastSlash + 1);
-	if (!base || base === "." || base === ".." || /^[a-zA-Z]:$/.test(base)) {
+	if (
+		!base ||
+		base === "." ||
+		base === ".." ||
+		/^[a-zA-Z]:$/.test(base) ||
+		UNSAFE_PATH_CHAR_PATTERN.test(base)
+	) {
 		return undefined;
 	}
 	return base;

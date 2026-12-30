@@ -4,7 +4,6 @@ import {
 	ATTR_CONTEXT_STORAGE_STATE,
 	ATTR_CONTEXT_STORAGE_STATE_COOKIE_COUNT,
 	ATTR_CONTEXT_STORAGE_STATE_ORIGINS,
-	getProjectRawStorageState,
 	parseStorageStateHandoff,
 	sanitizeStorageState,
 	sanitizeStorageStatePath,
@@ -14,7 +13,7 @@ import {
 describe("storageState sanitization", () => {
 	const rootDir = "/Users/alice/repo/test-e2e";
 
-	it("omits undefined, null, empty strings, and unrecognized objects", () => {
+	it("omits undefined, null, empty strings, unrecognized objects, and throwing getters", () => {
 		expect(sanitizeStorageState(undefined, rootDir)).toBeUndefined();
 		expect(sanitizeStorageState(null, rootDir)).toBeUndefined();
 		expect(sanitizeStorageState("", rootDir)).toBeUndefined();
@@ -24,10 +23,20 @@ describe("storageState sanitization", () => {
 		expect(sanitizeStorageState(42, rootDir)).toBeUndefined();
 		expect(sanitizeStorageState([], rootDir)).toBeUndefined();
 		expect(sanitizeStorageState({}, rootDir)).toBeUndefined();
+		expect(
+			sanitizeStorageState(
+				{
+					get cookies() {
+						throw new Error("boom");
+					},
+				},
+				rootDir,
+			),
+		).toBeUndefined();
 		expect(storageStateAttributes(undefined)).toBeUndefined();
 	});
 
-	it("normalizes relative string paths with forward slashes", () => {
+	it("normalizes clean relative paths with forward slashes and reduces upward traversals to safe basenames", () => {
 		expect(sanitizeStorageState(".auth/owner.json", rootDir)).toEqual({
 			kind: "path",
 			path: ".auth/owner.json",
@@ -40,10 +49,36 @@ describe("storageState sanitization", () => {
 			kind: "path",
 			path: ".auth/nested/owner.json",
 		});
+		expect(
+			sanitizeStorageState("../../../home/ci/secrets/acme-admin.json", rootDir),
+		).toEqual({
+			kind: "path",
+			path: "acme-admin.json",
+		});
 		expect(sanitizeStorageState("../.auth/owner.json", rootDir)).toEqual({
 			kind: "path",
-			path: "../.auth/owner.json",
+			path: "owner.json",
 		});
+	});
+
+	it("rejects JSON strings, URL schemes, control characters, query/auth strings, and oversized paths", () => {
+		const adversarialInputs = [
+			JSON.stringify({
+				cookies: [{ name: "sid", value: "top-secret-json-cookie" }],
+				origins: [],
+			}),
+			"file:///Users/alice/secret/auth.json",
+			"https://user:pass@host.example.com/state.json?token=secret-query",
+			"http://example.com/auth.json#secret-hash",
+			'/Users/alice/auth.json\n{"cookie":"SECRET"}',
+			".auth/owner.json\r\ninjected",
+			`dir/${"a".repeat(600)}.json`,
+		];
+
+		for (const input of adversarialInputs) {
+			expect(sanitizeStorageState(input, rootDir)).toBeUndefined();
+			expect(sanitizeStorageStatePath(input)).toBeUndefined();
+		}
 	});
 
 	it("makes relative paths inside rootDir relative to rootDir", () => {
@@ -86,6 +121,7 @@ describe("storageState sanitization", () => {
 	it("reduces absolute paths outside rootDir to safe basenames without leaking host paths", () => {
 		const outsidePaths = [
 			"/Users/alice/secrets/company/owner.json",
+			"\\Users\\alice\\secrets\\company\\owner.json",
 			"/Users/alice/repo/test-e2e-other/.auth/owner.json",
 			"/tmp/playwright-auth-xyz/owner.json",
 			"C:\\Users\\alice\\AppData\\Local\\Temp\\owner.json",
@@ -106,6 +142,9 @@ describe("storageState sanitization", () => {
 		expect(sanitizeStorageStatePath("/Users/alice/.auth/owner.json")).toBe(
 			"owner.json",
 		);
+		expect(
+			sanitizeStorageStatePath("\\Users\\alice\\secrets\\owner.json"),
+		).toBe("owner.json");
 		expect(sanitizeStorageStatePath("C:\\")).toBeUndefined();
 	});
 
@@ -133,7 +172,7 @@ describe("storageState sanitization", () => {
 				{
 					name: "csrf_cookie_name",
 					value: "csrf-secret-val-112233",
-					domain: "app.example.com",
+					domain: "cookie-only.example.com",
 					path: "/",
 					expires: -1,
 					httpOnly: false,
@@ -206,6 +245,7 @@ describe("storageState sanitization", () => {
 			"session_cookie_name",
 			"cookie-secret-val-998877",
 			"internal-secret.example.com",
+			"cookie-only.example.com",
 			"/private-admin",
 			"csrf_cookie_name",
 			"csrf-secret-val-112233",
@@ -243,16 +283,16 @@ describe("storageState sanitization", () => {
 		});
 	});
 
-	it("parses and defensively re-sanitizes handoff payloads", () => {
+	it("parses and defensively re-sanitizes handoff payloads including tampered paths", () => {
 		const handoff = parseStorageStateHandoff(
 			JSON.stringify({
-				hasDefaultStorageState: true,
 				defaultStorageState: {
 					kind: "path",
-					path: "/Users/alice/secrets/owner.json",
+					path: "\\Users\\alice\\secrets\\owner.json",
 				},
 				contexts: [
 					{
+						kind: "page",
 						storageState: {
 							kind: "inline",
 							cookieCount: 1,
@@ -261,13 +301,26 @@ describe("storageState sanitization", () => {
 								"not-a-url",
 							],
 						},
-						location: { file: "auth\\test.spec.ts", line: 12, column: 20 },
+						frames: [{ file: "auth\\test.spec.ts", line: 12, column: 20 }],
+						startTimeMs: 1000,
+						endTimeMs: 1050,
+						failed: false,
 					},
 					{
-						// Explicit undefined storageState entry is preserved for order matching.
-						location: { file: "auth/test.spec.ts", line: 12, column: 20 },
+						kind: "context",
+						// Explicit undefined storageState entry is preserved for matching.
+						frames: [{ file: "auth/test.spec.ts", line: 12, column: 20 }],
 					},
 					{
+						kind: "context",
+						// Tampered JSON string path is dropped.
+						storageState: {
+							kind: "path",
+							path: '{"cookies":[{"value":"secret"}]}',
+						},
+					},
+					{
+						kind: "context",
 						// Invalid storageState entry is dropped.
 						storageState: { kind: "inline", cookieCount: -1, origins: [] },
 					},
@@ -276,44 +329,28 @@ describe("storageState sanitization", () => {
 		);
 
 		expect(handoff).toEqual({
-			hasDefaultStorageState: true,
 			defaultStorageState: { kind: "path", path: "owner.json" },
 			contexts: [
 				{
+					kind: "page",
 					storageState: {
 						kind: "inline",
 						cookieCount: 1,
 						origins: ["https://app.example.com"],
 					},
-					location: { file: "auth/test.spec.ts", line: 12, column: 20 },
+					frames: [{ file: "auth/test.spec.ts", line: 12, column: 20 }],
+					startTimeMs: 1000,
+					endTimeMs: 1050,
+					failed: false,
 				},
 				{
-					location: { file: "auth/test.spec.ts", line: 12, column: 20 },
+					kind: "context",
+					frames: [{ file: "auth/test.spec.ts", line: 12, column: 20 }],
 				},
 			],
 		});
 
 		expect(() => parseStorageStateHandoff("null")).toThrow();
 		expect(() => parseStorageStateHandoff("{}")).toThrow();
-	});
-
-	it("reads project storageState from use.storageState or use.contextOptions.storageState", () => {
-		expect(
-			getProjectRawStorageState({ use: { storageState: ".auth/owner.json" } }),
-		).toBe(".auth/owner.json");
-		expect(
-			getProjectRawStorageState({
-				use: { contextOptions: { storageState: ".auth/fallback.json" } },
-			}),
-		).toBe(".auth/fallback.json");
-		expect(
-			getProjectRawStorageState({
-				use: {
-					storageState: { cookies: [], origins: [] },
-					contextOptions: { storageState: ".auth/fallback.json" },
-				},
-			}),
-		).toEqual({ cookies: [], origins: [] });
-		expect(getProjectRawStorageState(undefined)).toBeUndefined();
 	});
 });

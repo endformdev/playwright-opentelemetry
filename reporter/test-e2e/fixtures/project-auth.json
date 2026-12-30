@@ -3,7 +3,7 @@
 		{
 			"name": "project_session",
 			"value": "project-cookie-sentinel",
-			"domain": "project.example.test",
+			"domain": "project-cookie-domain.internal.test",
 			"path": "/",
 			"expires": -1,
 			"httpOnly": true,

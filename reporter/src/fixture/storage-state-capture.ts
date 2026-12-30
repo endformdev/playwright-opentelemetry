@@ -1,34 +1,32 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import vm from "node:vm";
-import type { Browser, TestInfo } from "@playwright/test";
+import type { Browser } from "@playwright/test";
 import type { ResolvedPlaywrightOpentelemetryConfig } from "../shared/config";
-import { filterRetainedDestinations } from "../shared/destinations";
 import {
-	type FixtureHandoffTestInfo,
 	STORAGE_STATE_HANDOFF_FILE,
 	writeFixtureHandoffFile,
 } from "../shared/fixture-handoff";
 import {
-	type PlaywrightTraceOption,
-	shouldRetainPlaywrightTrace,
-} from "../shared/playwright-trace";
-import {
 	BROWSER_CONTEXT_WRAPPER_FILE,
-	type BrowserContextLocation,
+	type BrowserContextCallKind,
 	type CapturedBrowserContextStorageState,
 	type SanitizedStorageState,
 	sanitizeStorageState,
 	STORAGE_STATE_ATTACHMENT_NAME,
 	type StorageStateHandoff,
 } from "../shared/storage-state";
+import {
+	type AnyFunction,
+	captureCallFrames,
+	createAsyncInvisibleWrapperFactory,
+	type FixtureHandoffRetentionOptions,
+	shouldRetainFixtureHandoff,
+} from "./capture-utils";
 
 type RecordingOptions = {
 	/** Playwright's `rootDir`; recorded locations and paths are relative to it. */
 	rootDir: string;
 	/**
 	 * Resolved sanitized `storageState` for the current test, inherited by
-	 * `browser.newContext()` calls that do not specify `storageState`.
+	 * `browser.newContext()` / `browser.newPage()` calls that omit `storageState`.
 	 */
 	defaultStorageState?: SanitizedStorageState;
 };
@@ -37,55 +35,49 @@ type Recording = RecordingOptions & {
 	contexts: CapturedBrowserContextStorageState[];
 };
 
+type PendingBeforeTestContext = {
+	entry: CapturedBrowserContextStorageState;
+	inheritDefault: boolean;
+};
+
 type CaptureState = {
-	/** The test whose `browser.newContext()` calls are being recorded. */
+	/** The test whose `browser.newContext()` / `browser.newPage()` calls are being recorded. */
 	recording?: Recording;
-	/** Prevents re-entrant recording if an implementation calls `newContext` recursively. */
+	/** Worker-level `rootDir`, used for `beforeAll` calls before `testTraceContext` starts. */
+	workerRootDir?: string;
+	/** Contexts opened before a test recording starts (e.g. `beforeAll`), drained by the next test. */
+	pendingBeforeTest: PendingBeforeTestContext[];
+	/** Prevents double-recording when `browser.newPage()` delegates to `browser.newContext()`. */
 	depth: number;
 };
 
+const MAX_PENDING_BEFORE_TEST = 64;
+const MAX_CAPTURED_FRAMES = 10;
+
 // On globalThis so the ESM and CommonJS builds of this module share one
-// state: the wrapper is installed once per process, whichever build did it.
+// state: the wrappers are installed once per process, whichever build did it.
 const STATE_KEY = Symbol.for("playwright-opentelemetry.storage-state-capture");
 const WRAPPED = Symbol.for("playwright-opentelemetry.browser-context-wrapper");
 const state = ((globalThis as { [STATE_KEY]?: CaptureState })[STATE_KEY] ??= {
+	pendingBeforeTest: [],
 	depth: 0,
 });
 
-type AnyFunction = Function;
+const createWrapper = createAsyncInvisibleWrapperFactory(
+	BROWSER_CONTEXT_WRAPPER_FILE,
+);
 
 /**
- * Wraps `Browser.newContext` without changing where Playwright says the
- * `Create context` step came from. Playwright skips frames of Node's own
- * modules when locating a step, and this wrapper is compiled with such a file
- * name. `begin` and `end` are not on the stack while `original` runs.
+ * Records sanitized `storageState` metadata for `browser.newContext()` and
+ * `browser.newPage()` calls.
  */
-const createWrapper = vm.compileFunction(
-	`return function (...args) {
-	const call = begin(args);
-	let result;
-	try {
-		result = Reflect.apply(original, this, args);
-	} catch (error) {
-		end(call, undefined);
-		throw error;
+export function captureBrowserContextStorageState(
+	browser: Browser,
+	rootDir?: string,
+): void {
+	if (rootDir) {
+		state.workerRootDir = rootDir;
 	}
-	return end(call, result);
-};`,
-	["original", "begin", "end"],
-	{ filename: BROWSER_CONTEXT_WRAPPER_FILE },
-) as <Call>(
-	original: AnyFunction,
-	begin: (args: unknown[]) => Call,
-	end: (call: Call, result: unknown) => unknown,
-) => AnyFunction;
-
-/**
- * Records sanitized `storageState` metadata for `browser.newContext()` calls
- * (including `browser.newPage()`, which delegates to `browser.newContext()`).
- * Does nothing while no recording is active.
- */
-export function captureBrowserContextStorageState(browser: Browser): void {
 	try {
 		const prototype = Object.getPrototypeOf(browser) as Record<
 			string,
@@ -97,27 +89,50 @@ export function captureBrowserContextStorageState(browser: Browser): void {
 			typeof prototype.newContext === "function"
 				? prototype
 				: (browser as unknown as Record<string, unknown>);
-		const original = target.newContext;
-		if (typeof original !== "function" || isWrapped(original)) {
-			return;
-		}
-		target.newContext = markWrapped(
-			createWrapper(original, beginNewContext, endNewContext),
-		);
+		wrapMethod(target, "newContext", "context");
+		wrapMethod(target, "newPage", "page");
 	} catch {
 		// Context creation stays unrecorded; the test must not notice.
 	}
 }
 
+function wrapMethod(
+	target: Record<string, unknown>,
+	methodName: "newContext" | "newPage",
+	kind: BrowserContextCallKind,
+): void {
+	const original = target[methodName];
+	if (typeof original !== "function" || isWrapped(original)) {
+		return;
+	}
+	target[methodName] = markWrapped(
+		createWrapper(
+			original,
+			(args) => beginContextCall(kind, args),
+			leaveContextCallSync,
+			endContextCall,
+		),
+	);
+}
+
 export type StorageStateRecording = {
-	/** Stops recording and returns the captured `browser.newContext()` calls in order. */
+	/** Stops recording and returns the captured calls in start order. */
 	stop(): CapturedBrowserContextStorageState[];
 };
 
 export function startStorageStateRecording(
 	options: RecordingOptions,
 ): StorageStateRecording {
-	const recording: Recording = { ...options, contexts: [] };
+	const drained: CapturedBrowserContextStorageState[] = [];
+	for (const pending of state.pendingBeforeTest) {
+		if (pending.inheritDefault && options.defaultStorageState !== undefined) {
+			pending.entry.storageState = options.defaultStorageState;
+		}
+		drained.push(pending.entry);
+	}
+	state.pendingBeforeTest.length = 0;
+
+	const recording: Recording = { ...options, contexts: drained };
 	const previous = state.recording;
 	state.recording = recording;
 	return {
@@ -130,24 +145,37 @@ export function startStorageStateRecording(
 	};
 }
 
+export function clearPendingBeforeTestContexts(): void {
+	state.pendingBeforeTest.length = 0;
+}
+
 export function resetStorageStateCaptureForTest(): void {
 	state.recording = undefined;
+	state.workerRootDir = undefined;
+	state.pendingBeforeTest.length = 0;
 	state.depth = 0;
 }
 
-function beginNewContext(args: unknown[]): undefined {
+function beginContextCall(
+	kind: BrowserContextCallKind,
+	args: unknown[],
+): CapturedBrowserContextStorageState | undefined {
 	state.depth++;
 	const recording = state.recording;
-	if (state.depth > 1 || !recording) {
+	const rootDir = recording?.rootDir ?? state.workerRootDir;
+	if (state.depth > 1 || !rootDir) {
 		return undefined;
 	}
 
 	try {
-		const location = callSite(recording.rootDir);
+		const frames = captureCallFrames(BROWSER_CONTEXT_WRAPPER_FILE, rootDir, {
+			maxFrames: MAX_CAPTURED_FRAMES,
+			forwardSlashes: true,
+		});
 		// Skip internal Playwright calls (such as `_contextFactory` creating
 		// the built-in `context` fixture); those are attributed from the test's
 		// resolved default `storageState`.
-		if (!location) {
+		if (frames.length === 0) {
 			return undefined;
 		}
 
@@ -159,72 +187,67 @@ function beginNewContext(args: unknown[]): undefined {
 		const storageState = hasExplicitStorageState
 			? sanitizeStorageState(
 					(options as { storageState?: unknown }).storageState,
-					recording.rootDir,
+					rootDir,
 				)
-			: recording.defaultStorageState;
+			: recording?.defaultStorageState;
 
-		recording.contexts.push({
+		const entry: CapturedBrowserContextStorageState = {
+			kind,
 			...(storageState !== undefined && { storageState }),
-			location,
-		});
+			frames,
+			startTimeMs: Date.now(),
+		};
+
+		if (recording) {
+			recording.contexts.push(entry);
+		} else {
+			if (state.pendingBeforeTest.length >= MAX_PENDING_BEFORE_TEST) {
+				state.pendingBeforeTest.shift();
+			}
+			state.pendingBeforeTest.push({
+				entry,
+				inheritDefault: !hasExplicitStorageState,
+			});
+		}
+		return entry;
 	} catch {
-		// Never interfere with context creation.
-	}
-	return undefined;
-}
-
-function endNewContext(_call: undefined, result: unknown): unknown {
-	state.depth--;
-	return result;
-}
-
-const STACK_FRAME_LOCATION = /^\s*at (?:.*? \()?(.+?):(\d+):(\d+)\)?$/;
-const PLAYWRIGHT_PACKAGE_FILE =
-	/[/\\]node_modules[/\\](?:playwright|playwright-core|@playwright[/\\]test)[/\\]/;
-
-/**
- * Where `browser.newContext()` was called from: the first frame below the
- * wrapper that Playwright would also take as the `Create context` step's
- * location.
- */
-function callSite(rootDir: string): BrowserContextLocation | undefined {
-	const stackTraceLimit = Error.stackTraceLimit;
-	Error.stackTraceLimit = Math.max(stackTraceLimit, 20);
-	const stack = new Error().stack?.split("\n") ?? [];
-	Error.stackTraceLimit = stackTraceLimit;
-
-	const wrapperIndex = stack.findIndex((line) =>
-		line.includes(BROWSER_CONTEXT_WRAPPER_FILE),
-	);
-	if (wrapperIndex === -1) {
+		// Never interfere with context or page creation.
 		return undefined;
 	}
-
-	for (const line of stack.slice(wrapperIndex + 1)) {
-		const match = STACK_FRAME_LOCATION.exec(line);
-		if (!match) {
-			continue;
-		}
-		const file = match[1].startsWith("file://")
-			? fileURLToPath(match[1])
-			: match[1];
-		if (!path.isAbsolute(file) || PLAYWRIGHT_PACKAGE_FILE.test(file)) {
-			continue;
-		}
-		return {
-			file: path.relative(rootDir, file).replace(/\\/g, "/"),
-			line: Number(match[2]),
-			column: Number(match[3]),
-		};
-	}
-	return undefined;
 }
 
-type HandOffStorageStateOptions = {
-	trace: PlaywrightTraceOption | undefined;
-	testInfo: FixtureHandoffTestInfo &
-		Pick<TestInfo, "attach" | "expectedStatus" | "status">;
-};
+function leaveContextCallSync(): void {
+	state.depth--;
+}
+
+function endContextCall(
+	entry: CapturedBrowserContextStorageState | undefined,
+	error: unknown,
+): void {
+	if (!entry) {
+		return;
+	}
+	entry.endTimeMs = Date.now();
+	if (error === undefined) {
+		entry.failed = false;
+		return;
+	}
+	entry.failed = true;
+	if (isPreRpcStorageStateError(error)) {
+		entry.failedBeforeRpc = true;
+	}
+}
+
+/**
+ * Playwright's `prepareStorageState` reads `storageState` files before sending
+ * the `newContext` RPC, so read errors throw without creating a Playwright step.
+ */
+function isPreRpcStorageStateError(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		error.message.startsWith("Error reading storage state from ")
+	);
+}
 
 /**
  * Hands sanitized storageState signals to the reporter, if anything keeps this
@@ -233,27 +256,13 @@ type HandOffStorageStateOptions = {
 export async function handOffStorageState(
 	handoff: StorageStateHandoff,
 	config: ResolvedPlaywrightOpentelemetryConfig,
-	options: HandOffStorageStateOptions,
+	options: FixtureHandoffRetentionOptions,
 ): Promise<void> {
 	try {
 		const hasSignal =
 			handoff.defaultStorageState !== undefined ||
-			handoff.hasDefaultStorageState === true ||
 			handoff.contexts.some((entry) => entry.storageState !== undefined);
-		if (!hasSignal) {
-			return;
-		}
-
-		const retainsTrace = (trace: PlaywrightTraceOption | null) =>
-			shouldRetainPlaywrightTrace(trace ?? options.trace, options.testInfo);
-		const retained =
-			(config.storeTraceZip && retainsTrace(config.trace)) ||
-			[config.otlpDestinations, config.playwrightTraceApiDestinations].some(
-				(destinations) =>
-					filterRetainedDestinations(destinations, config.trace, retainsTrace)
-						.length > 0,
-			);
-		if (!retained) {
+		if (!hasSignal || !shouldRetainFixtureHandoff(config, options)) {
 			return;
 		}
 

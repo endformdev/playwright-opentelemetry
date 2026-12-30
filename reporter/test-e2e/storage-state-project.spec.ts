@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { type BrowserContext, expect } from "@playwright/test";
 import { test } from "../dist/fixture.mjs";
 
 // Runs in the `chromium-authenticated` project with project-level
@@ -56,4 +56,26 @@ test("browser.newContext inside project-authenticated test", async ({
 		await overriddenContext.close();
 		await inheritedContext.close();
 	}
+});
+
+test.describe("beforeAll context inherits project storageState", () => {
+	let sharedContext: BrowserContext;
+
+	test.beforeAll(async ({ browser }) => {
+		sharedContext = await browser.newContext();
+	});
+
+	test.afterAll(async () => {
+		await sharedContext.close();
+	});
+
+	test("attributes beforeAll browser.newContext to project storageState", async () => {
+		const page = await sharedContext.newPage();
+		try {
+			await page.setContent("<h1>BeforeAll Context</h1>");
+			await expect(page.getByRole("heading")).toHaveText("BeforeAll Context");
+		} finally {
+			await page.close();
+		}
+	});
 });
