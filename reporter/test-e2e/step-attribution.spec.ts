@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { expect, type Page } from "@playwright/test";
+import { type Browser, expect, type Page } from "@playwright/test";
 import { test } from "../dist/fixture.mjs";
 
 // ./step-attribution-reporter.ts verifies the OTLP trace ZIPs produced for
@@ -74,9 +74,18 @@ test.afterAll(async () => {
 	server.closeAllConnections();
 });
 
-async function runActorAction(page: Page, expectedStatus: string) {
+async function runActorAction(page: Page, expectedStatus: string, delayMs = 0) {
+	if (delayMs > 0) {
+		await new Promise((resolve) => setTimeout(resolve, delayMs));
+	}
 	await page.locator("#act").click();
 	await expect(page.locator("#status")).toHaveText(expectedStatus);
+}
+
+const makeContextArrow = (browser: Browser) => browser.newContext();
+
+async function makeContextAsync(browser: Browser) {
+	return browser.newContext();
 }
 
 test("single context multi-tab and popup attribution", async ({
@@ -123,6 +132,58 @@ test("multi-context two actors attribution", async ({ browser }) => {
 	}
 });
 
+test("concurrent actors through a shared helper keep their own context and page", async ({
+	browser,
+}) => {
+	const ownerContext = await browser.newContext();
+	const memberContext = await browser.newContext();
+	try {
+		const ownerPage = await ownerContext.newPage();
+		const memberPage = await memberContext.newPage();
+
+		await ownerPage.goto(`${baseUrl}/owner`);
+		await memberPage.goto(`${baseUrl}/member`);
+
+		// Owner starts later than Member so server call order (Member, Owner)
+		// differs from step tree order (Owner, Member).
+		await Promise.all([
+			test.step("Owner acts", () =>
+				runActorAction(ownerPage, "owner-done", 200)),
+			test.step("Member acts", () =>
+				runActorAction(memberPage, "member-done", 0)),
+		]);
+	} finally {
+		await memberContext.close();
+		await ownerContext.close();
+	}
+});
+
+test("browser.newPage and helper/multi-line/deferred browser.newContext patterns", async ({
+	browser,
+}) => {
+	const ctxFromArrow = await makeContextArrow(browser);
+	const ctxFromAsync = await makeContextAsync(browser);
+	const [ctxParallelA, ctxParallelB] = await Promise.all([
+		browser.newContext(),
+		browser.newContext(),
+	]);
+	const deferredPromise = browser.newContext();
+	const ctxDeferred = await deferredPromise;
+	const directPage = await browser.newPage();
+
+	try {
+		await directPage.goto(`${baseUrl}/owner`);
+		await expect(directPage.locator("#actor")).toBeVisible();
+	} finally {
+		await directPage.context().close();
+		await ctxDeferred.close();
+		await ctxParallelB.close();
+		await ctxParallelA.close();
+		await ctxFromAsync.close();
+		await ctxFromArrow.close();
+	}
+});
+
 test.describe("attachFixtureData and screenshots-off attribution", () => {
 	test.use({
 		playwrightOpentelemetry: {
@@ -145,6 +206,7 @@ test.describe("attachFixtureData and screenshots-off attribution", () => {
 			await memberPage.goto(`${baseUrl}/member`);
 			await runActorAction(ownerPage, "owner-done");
 			await runActorAction(memberPage, "member-done");
+			expect(1).toBe(1);
 		} finally {
 			await memberContext.close();
 			await ownerContext.close();

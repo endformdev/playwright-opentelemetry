@@ -33,6 +33,8 @@ export interface RecordedStepAttribution {
 	method?: string;
 	contextId?: string;
 	pageId?: string;
+	/** Wall-clock start timestamp (ms since epoch), used to disambiguate concurrent calls at the same location. */
+	startTime?: number;
 	/** Call site relative to Playwright's `rootDir`, if called from user code. */
 	location?: StepAttributionLocation;
 }
@@ -74,6 +76,9 @@ export function parseStepAttributionHandoff(
 		}
 		if (typeof item.pageId === "string" && item.pageId.length > 0) {
 			entry.pageId = item.pageId;
+		}
+		if (typeof item.startTime === "number" && Number.isFinite(item.startTime)) {
+			entry.startTime = item.startTime;
 		}
 		if (isValidLocation(item.location)) {
 			entry.location = {

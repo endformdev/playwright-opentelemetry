@@ -1358,7 +1358,7 @@ function createWebError(page: Page, error: Error): WebError {
 
 function createMockPageTracker(): BrowserPageTracker {
 	return {
-		registerContext: vi.fn(() => "ctx-0"),
+		contextIdFor: vi.fn(() => "ctx-0"),
 		registerPage: vi.fn(),
 		unregisterPage: vi.fn(),
 		pageIdFor: vi.fn(() => "page-0"),

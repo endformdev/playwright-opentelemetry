@@ -113,7 +113,7 @@ export class BrowserContextCapture {
 			return existing.routeInstalled;
 		}
 
-		const contextId = this.browserPageTracker.registerContext(context);
+		const contextId = this.browserPageTracker.contextIdFor(context);
 
 		// Keep each response until the request ends so capture has its final timing.
 		const pendingRequests = new Map<Request, Response>();
@@ -121,19 +121,19 @@ export class BrowserContextCapture {
 		const onRequest = (request: Request) => {
 			this.browserPageTracker.startDocumentNavigation(request);
 			const networkParent = this.browserPageTracker.getNetworkParent(request);
-			const page = pageForRequest(request);
-			const pageId =
-				networkParent.pageId ??
-				(page ? this.browserPageTracker.pageIdFor(page) : undefined);
 			storeRequestTraceContext({
 				request,
 				traceContext: this.traceContext,
 				parentSpanId: networkParent.spanId,
 				routeAssociation: networkParent.routeAssociation,
-				pageId,
+				pageId: networkParent.pageId,
 				contextId: networkParent.contextId ?? contextId,
 			});
-			if (networkParent.routeAssociation === "root" && !page) {
+			if (
+				networkParent.routeAssociation === "root" &&
+				!networkParent.pageId &&
+				!pageForRequest(request)
+			) {
 				this.unresolvedRootRequests.set(request, undefined);
 			}
 		};

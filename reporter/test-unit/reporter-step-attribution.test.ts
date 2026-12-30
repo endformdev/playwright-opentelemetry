@@ -19,6 +19,7 @@ import {
 import { generateSpanId, generateTraceId, type Span } from "../src/shared/otel";
 import {
 	BROWSER_CONTEXT_WRAPPER_FILE,
+	parseStepAttributionHandoff,
 	STEP_ATTRIBUTION_ATTACHMENT_NAME,
 	type StepAttributionHandoff,
 } from "../src/shared/step-attribution";
@@ -37,9 +38,14 @@ vi.mock("../src/reporter/sender", () => ({
 import { sendSpans } from "../src/reporter/sender";
 
 const SPEC_FILE = "multi-actor.spec.ts";
+const BASE_TIME_MS = Date.parse("2025-11-06T10:00:00.000Z");
 
 function loc(line: number, column: number) {
 	return { file: `${DEFAULT_ROOT_DIR}/${SPEC_FILE}`, line, column };
+}
+
+function atMs(offsetMs: number): Date {
+	return new Date(BASE_TIME_MS + offsetMs);
 }
 
 async function report(
@@ -68,6 +74,53 @@ async function report(
 function stepSpans(spans: Span[]): Span[] {
 	return spans.filter((span) => span.name === TEST_STEP_SPAN_NAME);
 }
+
+describe("parseStepAttributionHandoff", () => {
+	it("filters malformed entries and keeps valid fields including startTime", () => {
+		const parsed = parseStepAttributionHandoff(
+			JSON.stringify({
+				defaultContextId: "ctx-0",
+				calls: [
+					null,
+					{ kind: "unknown", contextId: "ctx-0" },
+					{ kind: "call" },
+					{
+						kind: "call",
+						method: "click",
+						contextId: "ctx-0",
+						pageId: "page-0",
+						startTime: 1234,
+						location: { file: "a.spec.ts", line: 10, column: 5 },
+					},
+					{
+						kind: "new-context",
+						contextId: "ctx-1",
+						startTime: "not-a-number",
+						location: { file: "a.spec.ts", line: "bad", column: 5 },
+					},
+				],
+			}),
+		);
+
+		expect(parsed).toEqual({
+			defaultContextId: "ctx-0",
+			calls: [
+				{
+					kind: "call",
+					method: "click",
+					contextId: "ctx-0",
+					pageId: "page-0",
+					startTime: 1234,
+					location: { file: "a.spec.ts", line: 10, column: 5 },
+				},
+				{
+					kind: "new-context",
+					contextId: "ctx-1",
+				},
+			],
+		});
+	});
+});
 
 describe("PlaywrightOpentelemetryReporter - step attribution", () => {
 	beforeEach(() => {
@@ -117,7 +170,11 @@ describe("PlaywrightOpentelemetryReporter - step attribution", () => {
 					title: "After Hooks",
 					category: "hook",
 					steps: [
-						{ title: 'Fixture "page"', category: "fixture" },
+						{
+							title: 'Fixture "page"',
+							category: "fixture",
+							steps: [{ title: "Close page", category: "pw:api" }],
+						},
 						{
 							title: 'Fixture "context"',
 							category: "fixture",
@@ -152,6 +209,13 @@ describe("PlaywrightOpentelemetryReporter - step attribution", () => {
 						contextId: "ctx-0",
 						pageId: "page-0",
 						location: { file: SPEC_FILE, line: 11, column: 42 },
+					},
+					{
+						kind: "call",
+						type: "Page",
+						method: "close",
+						contextId: "ctx-0",
+						pageId: "page-0",
 					},
 					{
 						kind: "call",
@@ -207,6 +271,12 @@ describe("PlaywrightOpentelemetryReporter - step attribution", () => {
 		expect(byName.get('Expect "toBe"')).not.toHaveProperty(
 			ATTR_BROWSER_PAGE_ID,
 		);
+		expect(byName.get('After Hooks > Fixture "page" > Close page')).toEqual(
+			expect.objectContaining({
+				[ATTR_BROWSER_CONTEXT_ID]: "ctx-0",
+				[ATTR_BROWSER_PAGE_ID]: "page-0",
+			}),
+		);
 		expect(byName.get('After Hooks > Fixture "context"')).toEqual(
 			expect.objectContaining({ [ATTR_BROWSER_CONTEXT_ID]: "ctx-0" }),
 		);
@@ -215,47 +285,69 @@ describe("PlaywrightOpentelemetryReporter - step attribution", () => {
 		).toEqual(expect.objectContaining({ [ATTR_BROWSER_CONTEXT_ID]: "ctx-0" }));
 	});
 
-	it("attributes multi-actor Create context steps (including async await column differences) and shared helper calls in order", async () => {
+	it("matches concurrent actors through a shared helper by startTime proximity rather than tree order", async () => {
+		// Tree order visits step A (slow, started at +400ms) before step B (fast,
+		// started at +10ms), while server calls arrived B first, then A.
 		const spans = await report(
 			[
-				// Playwright async stack reports `await` column (19), wrapper records `.newContext(` column (33).
-				{ title: "Create context", category: "pw:api", location: loc(5, 19) },
-				{ title: "Create context", category: "pw:api", location: loc(8, 19) },
-				{ title: "Create page", category: "pw:api", location: loc(10, 30) },
-				{ title: "Create page", category: "pw:api", location: loc(11, 30) },
-				// Same helper line called for owner then member.
-				{ title: "Click", category: "pw:api", location: loc(40, 22) },
-				{ title: "Click", category: "pw:api", location: loc(40, 22) },
-				{ title: "Close context", category: "pw:api", location: loc(20, 3) },
-				{ title: "Close context", category: "pw:api", location: loc(21, 3) },
+				{
+					title: "Actor A",
+					category: "test.step",
+					startTime: atMs(0),
+					steps: [
+						{
+							title: "Click",
+							category: "pw:api",
+							location: loc(40, 22),
+							startTime: atMs(400),
+						},
+						{
+							title: 'Expect "toHaveText"',
+							category: "expect",
+							location: loc(41, 35),
+							startTime: atMs(430),
+						},
+					],
+				},
+				{
+					title: "Actor B",
+					category: "test.step",
+					startTime: atMs(0),
+					steps: [
+						{
+							title: "Click",
+							category: "pw:api",
+							location: loc(40, 22),
+							startTime: atMs(10),
+						},
+						{
+							title: 'Expect "toHaveText"',
+							category: "expect",
+							location: loc(41, 35),
+							startTime: atMs(40),
+						},
+					],
+				},
 			],
 			{
 				calls: [
 					{
-						kind: "new-context",
-						contextId: "ctx-0",
-						location: { file: SPEC_FILE, line: 5, column: 33 },
-					},
-					{
-						kind: "new-context",
-						contextId: "ctx-1",
-						location: { file: SPEC_FILE, line: 8, column: 33 },
-					},
-					{
 						kind: "call",
-						type: "BrowserContext",
-						method: "newPage",
-						contextId: "ctx-0",
-						pageId: "page-0",
-						location: { file: SPEC_FILE, line: 10, column: 30 },
-					},
-					{
-						kind: "call",
-						type: "BrowserContext",
-						method: "newPage",
+						type: "Frame",
+						method: "click",
 						contextId: "ctx-1",
 						pageId: "page-1",
-						location: { file: SPEC_FILE, line: 11, column: 30 },
+						startTime: BASE_TIME_MS + 11,
+						location: { file: SPEC_FILE, line: 40, column: 22 },
+					},
+					{
+						kind: "call",
+						type: "Frame",
+						method: "expect",
+						contextId: "ctx-1",
+						pageId: "page-1",
+						startTime: BASE_TIME_MS + 41,
+						location: { file: SPEC_FILE, line: 41, column: 35 },
 					},
 					{
 						kind: "call",
@@ -263,29 +355,104 @@ describe("PlaywrightOpentelemetryReporter - step attribution", () => {
 						method: "click",
 						contextId: "ctx-0",
 						pageId: "page-0",
+						startTime: BASE_TIME_MS + 402,
 						location: { file: SPEC_FILE, line: 40, column: 22 },
 					},
 					{
 						kind: "call",
 						type: "Frame",
-						method: "click",
-						contextId: "ctx-1",
-						pageId: "page-1",
-						location: { file: SPEC_FILE, line: 40, column: 22 },
-					},
-					{
-						kind: "call",
-						type: "BrowserContext",
-						method: "close",
-						contextId: "ctx-1",
-						location: { file: SPEC_FILE, line: 20, column: 3 },
-					},
-					{
-						kind: "call",
-						type: "BrowserContext",
-						method: "close",
+						method: "expect",
 						contextId: "ctx-0",
-						location: { file: SPEC_FILE, line: 21, column: 3 },
+						pageId: "page-0",
+						startTime: BASE_TIME_MS + 431,
+						location: { file: SPEC_FILE, line: 41, column: 35 },
+					},
+				],
+			},
+		);
+
+		const byName = new Map(
+			stepSpans(spans).map((span) => [
+				span.attributes["test.step.name"],
+				[
+					span.attributes[ATTR_BROWSER_CONTEXT_ID],
+					span.attributes[ATTR_BROWSER_PAGE_ID],
+				],
+			]),
+		);
+
+		expect(byName.get("Actor A > Click")).toEqual(["ctx-0", "page-0"]);
+		expect(byName.get('Actor A > Expect "toHaveText"')).toEqual([
+			"ctx-0",
+			"page-0",
+		]);
+		expect(byName.get("Actor B > Click")).toEqual(["ctx-1", "page-1"]);
+		expect(byName.get('Actor B > Expect "toHaveText"')).toEqual([
+			"ctx-1",
+			"page-1",
+		]);
+	});
+
+	it("attributes browser.newPage() Create page steps, toHaveScreenshot async column mismatches, and legacy titles", async () => {
+		const spans = await report(
+			[
+				// Location-less user Create context before default Fixture "context" must not steal ctx-0.
+				{ title: "Create context", category: "pw:api" },
+				{
+					title: "fixture: context",
+					category: "fixture",
+					steps: [{ title: "browser.newContext", category: "pw:api" }],
+				},
+				// browser.newPage() emits a Create page step backed by a `new-context` entry with pageId.
+				{ title: "Create page", category: "pw:api", location: loc(27, 29) },
+				// toHaveScreenshot step reports .toHaveScreenshot( column 21, server reports await column 2.
+				{
+					title: 'Expect "toHaveScreenshot"',
+					category: "expect",
+					location: loc(76, 21),
+				},
+				// Same location with two call types uses preferApiCandidates.
+				{
+					title: "GET",
+					category: "pw:api",
+					params: { method: "GET", url: "/api/me" },
+					location: loc(80, 10),
+				},
+				{ title: "Close page", category: "pw:api", location: loc(80, 10) },
+			],
+			{
+				defaultContextId: "ctx-0",
+				calls: [
+					// Default context has no new-context entry here to exercise insideDefaultContextFixture fallback,
+					// while the user location-less Create context has ctx-1.
+					{ kind: "new-context", contextId: "ctx-1" },
+					{
+						kind: "new-context",
+						contextId: "ctx-2",
+						pageId: "page-2",
+						location: { file: SPEC_FILE, line: 27, column: 29 },
+					},
+					{
+						kind: "call",
+						method: "expectScreenshot",
+						contextId: "ctx-2",
+						pageId: "page-2",
+						location: { file: SPEC_FILE, line: 76, column: 2 },
+					},
+					{
+						kind: "call",
+						type: "Page",
+						method: "close",
+						contextId: "ctx-2",
+						pageId: "page-2",
+						location: { file: SPEC_FILE, line: 80, column: 10 },
+					},
+					{
+						kind: "call",
+						type: "APIRequestContext",
+						method: "fetch",
+						contextId: "ctx-1",
+						location: { file: SPEC_FILE, line: 80, column: 10 },
 					},
 				],
 			},
@@ -293,19 +460,18 @@ describe("PlaywrightOpentelemetryReporter - step attribution", () => {
 
 		expect(
 			stepSpans(spans).map((span) => [
-				span.attributes["test.step.title"],
+				span.attributes["test.step.name"],
 				span.attributes[ATTR_BROWSER_CONTEXT_ID],
 				span.attributes[ATTR_BROWSER_PAGE_ID],
 			]),
 		).toEqual([
-			["Create context", "ctx-0", undefined],
 			["Create context", "ctx-1", undefined],
-			["Create page", "ctx-0", "page-0"],
-			["Create page", "ctx-1", "page-1"],
-			["Click", "ctx-0", "page-0"],
-			["Click", "ctx-1", "page-1"],
-			["Close context", "ctx-1", undefined],
-			["Close context", "ctx-0", undefined],
+			["fixture: context", "ctx-0", undefined],
+			["fixture: context > browser.newContext", "ctx-0", undefined],
+			["Create page", "ctx-2", "page-2"],
+			['Expect "toHaveScreenshot"', "ctx-2", "page-2"],
+			["GET", "ctx-1", undefined],
+			["Close page", "ctx-2", "page-2"],
 		]);
 	});
 

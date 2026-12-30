@@ -37,7 +37,6 @@ export class StepAttributionMatcher {
 	take(
 		step: TestStep,
 		options: {
-			locationOverride?: StepAttributionLocation;
 			insideDefaultContextFixture?: boolean;
 		} = {},
 	): StepAttributionMatch | undefined {
@@ -52,11 +51,11 @@ export class StepAttributionMatcher {
 			if (isCreateContextStep(step)) {
 				return this.takeCreateContext(step, options);
 			}
-			return this.takeApiCall(step, options.locationOverride);
+			return this.takeApiCall(step);
 		}
 
 		if (step.category === "expect") {
-			return this.takeExpectCall(step, options.locationOverride);
+			return this.takeExpectCall(step);
 		}
 
 		return undefined;
@@ -65,87 +64,127 @@ export class StepAttributionMatcher {
 	private takeCreateContext(
 		step: TestStep,
 		options: {
-			locationOverride?: StepAttributionLocation;
 			insideDefaultContextFixture?: boolean;
 		},
 	): StepAttributionMatch | undefined {
+		const stepStartMs = stepStartTimeMs(step);
 		const locatedInWrapper = isBrowserContextWrapperFile(step.location?.file);
 		this.wrapperWasVisible ||= locatedInWrapper;
 
 		if (locatedInWrapper) {
-			const match = this.claim((entry) => entry.kind === "new-context");
+			const match = this.claimClosest(
+				this.unclaimed.filter((entry) => entry.kind === "new-context"),
+				stepStartMs,
+			);
 			return match
 				? { contextId: match.contextId, location: match.location }
 				: undefined;
 		}
 
-		const location = options.locationOverride ?? step.location;
-		if (location) {
-			// Playwright's `Browser.newContext()` awaits internal hooks before
-			// sending its channel call, so V8's async stack can report the
-			// `await` column while our wrapper records the `.newContext(`
-			// column on the same line. Prefer an exact location match and fall
-			// back to matching the same file and line.
-			const match =
-				this.claim(
-					(entry) =>
-						entry.kind === "new-context" &&
-						entry.location !== undefined &&
-						this.isSameLocation(location, entry.location),
-				) ??
-				this.claim(
-					(entry) =>
-						entry.kind === "new-context" &&
-						entry.location !== undefined &&
-						this.isSameFileAndLine(location, entry.location),
-				);
+		if (step.location) {
+			const stepLocation = step.location;
+			const exactCandidates = this.unclaimed.filter(
+				(entry) =>
+					entry.kind === "new-context" &&
+					entry.location !== undefined &&
+					this.isSameLocation(stepLocation, entry.location),
+			);
+			// When browser-level server instrumentation is unavailable (e.g.
+			// remote browsers), the JS wrapper records `.newContext(` while
+			// Playwright's async stack can report `await` on the same line.
+			const candidates =
+				exactCandidates.length > 0
+					? exactCandidates
+					: this.unclaimed.filter(
+							(entry) =>
+								entry.kind === "new-context" &&
+								entry.location !== undefined &&
+								this.isSameFileAndLine(stepLocation, entry.location),
+						);
+			const match = this.claimClosest(candidates, stepStartMs);
 			return match ? { contextId: match.contextId } : undefined;
 		}
 
-		const match = this.claim(
+		const locationless = this.unclaimed.filter(
 			(entry) => entry.kind === "new-context" && entry.location === undefined,
 		);
-		if (match) {
-			return { contextId: match.contextId };
-		}
 		if (options.insideDefaultContextFixture && this.defaultContextId) {
-			return { contextId: this.defaultContextId };
+			const defaultCandidates = locationless.filter(
+				(entry) => entry.contextId === this.defaultContextId,
+			);
+			const match = this.claimClosest(
+				defaultCandidates.length > 0 ? defaultCandidates : locationless,
+				stepStartMs,
+			);
+			return { contextId: match?.contextId ?? this.defaultContextId };
 		}
-		return undefined;
+
+		// A user location-less `Create context` (for example an unawaited
+		// promise awaited later) must not steal the default `context` fixture's
+		// entry if `Fixture "context"` has not been visited yet.
+		const nonDefaultCandidates = this.defaultContextId
+			? locationless.filter(
+					(entry) => entry.contextId !== this.defaultContextId,
+				)
+			: locationless;
+		const match = this.claimClosest(nonDefaultCandidates, stepStartMs);
+		return match ? { contextId: match.contextId } : undefined;
 	}
 
-	private takeApiCall(
-		step: TestStep,
-		locationOverride: StepAttributionLocation | undefined,
-	): StepAttributionMatch | undefined {
-		const location = locationOverride ?? step.location;
-		if (!location) {
-			return this.takeBuiltInFixtureApiCall(step);
+	private takeApiCall(step: TestStep): StepAttributionMatch | undefined {
+		const stepStartMs = stepStartTimeMs(step);
+		if (!step.location) {
+			return this.takeBuiltInFixtureApiCall(step, stepStartMs);
 		}
 
+		const stepLocation = step.location;
 		const candidates = this.unclaimed.filter(
 			(entry) =>
 				entry.kind === "call" &&
 				!isExpectServerCall(entry) &&
 				entry.location !== undefined &&
-				this.isSameLocation(location, entry.location),
+				this.isSameLocation(stepLocation, entry.location),
 		);
-		if (candidates.length === 0) {
-			return undefined;
+		if (candidates.length > 0) {
+			const preferred =
+				candidates.length > 1 ? preferApiCandidates(step, candidates) : [];
+			const match = this.claimClosest(
+				preferred.length > 0 ? preferred : candidates,
+				stepStartMs,
+			);
+			return match ? toMatch(match) : undefined;
 		}
 
-		const preferred =
-			candidates.length > 1 ? preferApiCandidate(step, candidates) : undefined;
-		const match = preferred ?? candidates[0];
-		this.unclaimed.splice(this.unclaimed.indexOf(match), 1);
-		return {
-			...(match.contextId ? { contextId: match.contextId } : {}),
-			...(match.pageId ? { pageId: match.pageId } : {}),
-		};
+		// `browser.newPage()` runs in one API zone: Playwright reports a `Create
+		// page` step whose outer server call is `Browser.newContext` (captured as
+		// `kind: "new-context"` with the created page linked from its internal
+		// `BrowserContext.newPage` call).
+		if (isCreatePageStep(step)) {
+			const exactNewContext = this.unclaimed.filter(
+				(entry) =>
+					entry.kind === "new-context" &&
+					entry.location !== undefined &&
+					this.isSameLocation(stepLocation, entry.location),
+			);
+			const newContextCandidates =
+				exactNewContext.length > 0
+					? exactNewContext
+					: this.unclaimed.filter(
+							(entry) =>
+								entry.kind === "new-context" &&
+								entry.location !== undefined &&
+								this.isSameFileAndLine(stepLocation, entry.location),
+						);
+			const match = this.claimClosest(newContextCandidates, stepStartMs);
+			return match ? toMatch(match) : undefined;
+		}
+
+		return undefined;
 	}
 
 	private takeBuiltInFixtureApiCall(
 		step: TestStep,
+		stepStartMs: number | undefined,
 	): StepAttributionMatch | undefined {
 		let predicate: ((entry: RecordedStepAttribution) => boolean) | undefined;
 		if (isCreatePageStep(step)) {
@@ -172,47 +211,78 @@ export class StepAttributionMatcher {
 			return undefined;
 		}
 
-		const match = this.claim(predicate);
-		return match
-			? {
-					...(match.contextId ? { contextId: match.contextId } : {}),
-					...(match.pageId ? { pageId: match.pageId } : {}),
-				}
-			: undefined;
+		const match = this.claimClosest(
+			this.unclaimed.filter(predicate),
+			stepStartMs,
+		);
+		return match ? toMatch(match) : undefined;
 	}
 
-	private takeExpectCall(
-		step: TestStep,
-		locationOverride: StepAttributionLocation | undefined,
-	): StepAttributionMatch | undefined {
-		const location = locationOverride ?? step.location;
-		if (!location) {
+	private takeExpectCall(step: TestStep): StepAttributionMatch | undefined {
+		if (!step.location) {
 			return undefined;
 		}
-		const match = this.claim(
+		const stepLocation = step.location;
+		const stepStartMs = stepStartTimeMs(step);
+		const exactCandidates = this.unclaimed.filter(
 			(entry) =>
 				entry.kind === "call" &&
 				isExpectServerCall(entry) &&
 				entry.location !== undefined &&
-				this.isSameLocation(location, entry.location),
+				this.isSameLocation(stepLocation, entry.location),
 		);
-		return match
-			? {
-					...(match.contextId ? { contextId: match.contextId } : {}),
-					...(match.pageId ? { pageId: match.pageId } : {}),
-				}
-			: undefined;
+		// `toHaveScreenshot` awaits loading the baseline file before sending
+		// `Page.expectScreenshot`, so V8's async stack can report the `await`
+		// column while the expect step reports `.toHaveScreenshot(` on the same
+		// line.
+		const candidates =
+			exactCandidates.length > 0
+				? exactCandidates
+				: this.unclaimed.filter(
+						(entry) =>
+							entry.kind === "call" &&
+							isExpectServerCall(entry) &&
+							entry.location !== undefined &&
+							this.isSameFileAndLine(stepLocation, entry.location),
+					);
+		const match = this.claimClosest(candidates, stepStartMs);
+		return match ? toMatch(match) : undefined;
 	}
 
-	private claim(
-		predicate: (entry: RecordedStepAttribution) => boolean,
+	/**
+	 * Claims the candidate whose recorded `startTime` is closest to
+	 * `stepStartMs` (breaking ties by original call order), so concurrent actors
+	 * sharing a helper function match their own steps even when the reporter
+	 * walks the step tree in a different order than server calls arrived.
+	 */
+	private claimClosest(
+		candidates: RecordedStepAttribution[],
+		stepStartMs: number | undefined,
 	): RecordedStepAttribution | undefined {
-		const index = this.unclaimed.findIndex(predicate);
-		if (index === -1) {
+		if (candidates.length === 0) {
 			return undefined;
 		}
-		const [match] = this.unclaimed.splice(index, 1);
-		return match;
+
+		let chosen = candidates[0];
+		if (candidates.length > 1 && stepStartMs !== undefined) {
+			let bestDelta = Number.POSITIVE_INFINITY;
+			for (const candidate of candidates) {
+				if (candidate.startTime === undefined) {
+					continue;
+				}
+				const delta = Math.abs(candidate.startTime - stepStartMs);
+				if (delta < bestDelta) {
+					bestDelta = delta;
+					chosen = candidate;
+				}
+			}
+		}
+
+		const index = this.unclaimed.indexOf(chosen);
+		if (index !== -1) {
+			this.unclaimed.splice(index, 1);
+		}
+		return chosen;
 	}
 
 	private isSameLocation(
@@ -240,6 +310,21 @@ export class StepAttributionMatcher {
 	}
 }
 
+function toMatch(entry: RecordedStepAttribution): StepAttributionMatch {
+	return {
+		...(entry.contextId ? { contextId: entry.contextId } : {}),
+		...(entry.pageId ? { pageId: entry.pageId } : {}),
+	};
+}
+
+function stepStartTimeMs(step: TestStep): number | undefined {
+	if (!(step.startTime instanceof Date)) {
+		return undefined;
+	}
+	const time = step.startTime.getTime();
+	return Number.isFinite(time) ? time : undefined;
+}
+
 export function isDefaultContextFixtureStep(step: TestStep): boolean {
 	return (
 		step.category === "fixture" &&
@@ -259,7 +344,9 @@ function isCreatePageStep(step: TestStep): boolean {
 	return (
 		step.title === "Create page" ||
 		step.title === "browserContext.newPage" ||
-		step.title.startsWith("browserContext.newPage(")
+		step.title.startsWith("browserContext.newPage(") ||
+		step.title === "browser.newPage" ||
+		step.title.startsWith("browser.newPage(")
 	);
 }
 
@@ -288,33 +375,33 @@ function isExpectServerCall(entry: RecordedStepAttribution): boolean {
 	);
 }
 
-function preferApiCandidate(
+function preferApiCandidates(
 	step: TestStep,
 	candidates: RecordedStepAttribution[],
-): RecordedStepAttribution | undefined {
+): RecordedStepAttribution[] {
 	if (isCreatePageStep(step)) {
-		return candidates.find(
+		return candidates.filter(
 			(entry) =>
 				entry.method === "newPage" &&
 				(entry.type === "BrowserContext" || entry.type === undefined),
 		);
 	}
 	if (isCloseContextStep(step)) {
-		return candidates.find(
+		return candidates.filter(
 			(entry) =>
 				entry.method === "close" &&
 				(entry.type === "BrowserContext" || entry.type === undefined),
 		);
 	}
 	if (isClosePageStep(step)) {
-		return candidates.find(
+		return candidates.filter(
 			(entry) => entry.method === "close" && entry.type === "Page",
 		);
 	}
 	if (apiRequestStepCall(step)) {
-		return candidates.find((entry) => entry.type === "APIRequestContext");
+		return candidates.filter((entry) => entry.type === "APIRequestContext");
 	}
-	return undefined;
+	return [];
 }
 
 function withForwardSlashes(file: string): string {

@@ -203,7 +203,7 @@ describe("browser context routing", () => {
 
 function createMockBrowserPageTracker(): BrowserPageTracker {
 	return {
-		registerContext: vi.fn(() => "ctx-0"),
+		contextIdFor: vi.fn(() => "ctx-0"),
 	} as unknown as BrowserPageTracker;
 }
 

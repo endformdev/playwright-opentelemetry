@@ -1,4 +1,4 @@
-import type { BrowserContext } from "@playwright/test";
+import type { Browser, BrowserContext } from "@playwright/test";
 import type {
 	ActionBox,
 	ActionPoint,
@@ -306,12 +306,15 @@ export interface ServerCall {
 	key?: string;
 	/** User call site reported in Playwright's call metadata */
 	location?: StepAttributionLocation;
+	/** Created context guid reported in `onAfterCall` for `Browser.newContext` */
+	resultContextGuid?: string;
 	/** Created page guid reported in `onAfterCall` for `BrowserContext.newPage` */
 	resultPageGuid?: string;
 }
 
 export interface ServerObject {
 	attribution: {
+		browser?: unknown;
 		context?: { guid?: unknown };
 		page?: { guid?: unknown; mainFrame?: unknown };
 		frame?: unknown;
@@ -359,7 +362,8 @@ export function parseServerCall(
 			: undefined;
 	const type = typeof metadata.type === "string" ? metadata.type : undefined;
 	const location = parseCallLocation(metadata.location);
-	const resultPageGuid = parseResultPageGuid(metadata.result);
+	const resultContextGuid = parseResultObjectGuid(metadata.result, "context");
+	const resultPageGuid = parseResultObjectGuid(metadata.result, "page");
 	return {
 		id: metadata.id,
 		...(type ? { type } : {}),
@@ -371,6 +375,7 @@ export function parseServerCall(
 		box: parseBox(boxArg),
 		...(key ? { key } : {}),
 		...(location ? { location } : {}),
+		...(resultContextGuid ? { resultContextGuid } : {}),
 		...(resultPageGuid ? { resultPageGuid } : {}),
 	};
 }
@@ -556,17 +561,35 @@ export class ActionCapture {
 export function serverInstrumentationOf(
 	context: BrowserContext,
 ): { server: ServerInstrumentation; context: unknown } | undefined {
+	const found = serverObjectInstrumentationOf(context);
+	return found ? { server: found.server, context: found.object } : undefined;
+}
+
+/**
+ * The server's instrumentation and its object for a browser. Only an
+ * in-process Playwright can hand over its server objects.
+ */
+export function serverBrowserInstrumentationOf(
+	browser: Browser,
+): { server: ServerInstrumentation; browser: unknown } | undefined {
+	const found = serverObjectInstrumentationOf(browser);
+	return found ? { server: found.server, browser: found.object } : undefined;
+}
+
+function serverObjectInstrumentationOf(
+	target: unknown,
+): { server: ServerInstrumentation; object: unknown } | undefined {
 	const toImpl = (
-		context as unknown as {
+		target as {
 			_connection?: { toImpl?: (object: unknown) => unknown };
-		}
-	)._connection?.toImpl;
+		} | null
+	)?._connection?.toImpl;
 	if (typeof toImpl !== "function") {
 		return undefined;
 	}
-	const serverContext = toImpl(context);
-	const instrumentation = isRecord(serverContext)
-		? serverContext.instrumentation
+	const serverObject = toImpl(target);
+	const instrumentation = isRecord(serverObject)
+		? serverObject.instrumentation
 		: undefined;
 	if (
 		!isRecord(instrumentation) ||
@@ -577,7 +600,7 @@ export function serverInstrumentationOf(
 	}
 	return {
 		server: instrumentation as unknown as ServerInstrumentation,
-		context: serverContext,
+		object: serverObject,
 	};
 }
 
@@ -675,23 +698,26 @@ function parseCallLocation(
 	return { file: value.file, line: value.line, column: value.column };
 }
 
-function parseResultPageGuid(result: unknown): string | undefined {
-	if (!isRecord(result) || !isRecord(result.page)) {
+function parseResultObjectGuid(
+	result: unknown,
+	key: "context" | "page",
+): string | undefined {
+	if (!isRecord(result) || !isRecord(result[key])) {
 		return undefined;
 	}
-	const page = result.page;
-	if (typeof page.guid === "string" && page.guid.length > 0) {
-		return page.guid;
+	const value = result[key];
+	if (typeof value.guid === "string" && value.guid.length > 0) {
+		return value.guid;
 	}
-	if (typeof page._guid === "string" && page._guid.length > 0) {
-		return page._guid;
+	if (typeof value._guid === "string" && value._guid.length > 0) {
+		return value._guid;
 	}
 	if (
-		isRecord(page._object) &&
-		typeof page._object.guid === "string" &&
-		page._object.guid.length > 0
+		isRecord(value._object) &&
+		typeof value._object.guid === "string" &&
+		value._object.guid.length > 0
 	) {
-		return page._object.guid;
+		return value._object.guid;
 	}
 	return undefined;
 }

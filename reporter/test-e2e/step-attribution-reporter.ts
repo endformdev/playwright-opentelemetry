@@ -8,7 +8,10 @@ import type {
 	TestStep,
 } from "@playwright/test/reporter";
 import { BlobReader, TextWriter, ZipReader } from "@zip.js/zip.js";
-import { STEP_ATTRIBUTION_ATTACHMENT_NAME } from "../src/shared/step-attribution";
+import {
+	STEP_ATTRIBUTION_ATTACHMENT_NAME,
+	type StepAttributionHandoff,
+} from "../src/shared/step-attribution";
 
 const SPEC_FILE = "step-attribution.spec.ts";
 const TEST_SPANS_FILE = "traces/playwright-opentelemetry.json";
@@ -121,15 +124,39 @@ export default class StepAttributionReporter implements Reporter {
 			this.verifyMultiContext(steps, browserSpans, assert);
 		} else if (
 			title ===
+			"concurrent actors through a shared helper keep their own context and page"
+		) {
+			this.verifyConcurrentActors(steps, assert);
+		} else if (
+			title ===
+			"browser.newPage and helper/multi-line/deferred browser.newContext patterns"
+		) {
+			this.verifyNewContextPatterns(steps, assert);
+		} else if (
+			title ===
 			"attributes spans and steps via attached fixture data without screenshots"
 		) {
-			const hasAttachment = attempt.result.attachments.some(
-				(attachment) => attachment.name === STEP_ATTRIBUTION_ATTACHMENT_NAME,
+			const attachment = attempt.result.attachments.find(
+				(item) => item.name === STEP_ATTRIBUTION_ATTACHMENT_NAME,
 			);
 			assert(
-				hasAttachment,
+				Boolean(attachment?.body),
 				`expected ${STEP_ATTRIBUTION_ATTACHMENT_NAME} attachment`,
 			);
+			if (attachment?.body) {
+				const parsed = JSON.parse(
+					attachment.body.toString("utf-8"),
+				) as StepAttributionHandoff;
+				const leakedNoise = parsed.calls.filter(
+					(call) =>
+						call.type === "Route" ||
+						call.method === "setNetworkInterceptionPatterns",
+				);
+				assert(
+					leakedNoise.length === 0,
+					`expected no leaked Route/route-install entries in handoff, found ${JSON.stringify(leakedNoise)}`,
+				);
+			}
 			this.verifyMultiContext(steps, browserSpans, assert);
 		}
 	}
@@ -319,13 +346,15 @@ export default class StepAttributionReporter implements Reporter {
 		const pureJsExpect = steps.find(
 			(s) => s.attributes["test.step.title"] === 'Expect "toBe"',
 		);
-		if (pureJsExpect) {
-			assert(
-				pureJsExpect.attributes["browser.context.id"] === undefined &&
-					pureJsExpect.attributes["browser.page.id"] === undefined,
-				`pure JS Expect "toBe" should not have browser attribution`,
-			);
-		}
+		assert(
+			pureJsExpect !== undefined,
+			`expected pure JS Expect "toBe" step to exist`,
+		);
+		assert(
+			pureJsExpect?.attributes["browser.context.id"] === undefined &&
+				pureJsExpect?.attributes["browser.page.id"] === undefined,
+			`pure JS Expect "toBe" should not have browser attribution`,
+		);
 
 		const expectedBrowserSpans: Array<[string, string, string, string]> = [
 			["browser.page", "/owner", "ctx-0", "page-0"],
@@ -345,6 +374,75 @@ export default class StepAttributionReporter implements Reporter {
 				`expected ${spanName} ${urlPath} to have ${ctxId}/${pageId}, got ${JSON.stringify(match?.attributes)}`,
 			);
 		}
+	}
+
+	private verifyConcurrentActors(
+		steps: ParsedSpan[],
+		assert: (condition: boolean, message: string) => void,
+	): void {
+		const byName = new Map(
+			steps.map((s) => [
+				s.attributes["test.step.name"],
+				[s.attributes["browser.context.id"], s.attributes["browser.page.id"]],
+			]),
+		);
+
+		assert(
+			JSON.stringify(byName.get("Owner acts > Click")) ===
+				JSON.stringify(["ctx-0", "page-0"]),
+			`expected Owner acts > Click to have ctx-0/page-0, got ${JSON.stringify(byName.get("Owner acts > Click"))}`,
+		);
+		assert(
+			JSON.stringify(byName.get('Owner acts > Expect "toHaveText"')) ===
+				JSON.stringify(["ctx-0", "page-0"]),
+			`expected Owner acts > Expect "toHaveText" to have ctx-0/page-0, got ${JSON.stringify(byName.get('Owner acts > Expect "toHaveText"'))}`,
+		);
+		assert(
+			JSON.stringify(byName.get("Member acts > Click")) ===
+				JSON.stringify(["ctx-1", "page-1"]),
+			`expected Member acts > Click to have ctx-1/page-1, got ${JSON.stringify(byName.get("Member acts > Click"))}`,
+		);
+		assert(
+			JSON.stringify(byName.get('Member acts > Expect "toHaveText"')) ===
+				JSON.stringify(["ctx-1", "page-1"]),
+			`expected Member acts > Expect "toHaveText" to have ctx-1/page-1, got ${JSON.stringify(byName.get('Member acts > Expect "toHaveText"'))}`,
+		);
+	}
+
+	private verifyNewContextPatterns(
+		steps: ParsedSpan[],
+		assert: (condition: boolean, message: string) => void,
+	): void {
+		const createContexts = steps.filter(
+			(s) => s.attributes["test.step.title"] === "Create context",
+		);
+		const ctxIds = createContexts.map(
+			(s) => s.attributes["browser.context.id"],
+		);
+		assert(
+			createContexts.length === 5 &&
+				ctxIds.every((id) => typeof id === "string" && id.startsWith("ctx-")) &&
+				new Set(ctxIds).size === 5,
+			`expected 5 distinct Create context ids (arrow, async, 2 parallel, deferred), got ${JSON.stringify(ctxIds)}`,
+		);
+
+		const createPage = steps.find(
+			(s) => s.attributes["test.step.title"] === "Create page",
+		);
+		assert(
+			createPage?.attributes["browser.context.id"] === "ctx-5" &&
+				createPage?.attributes["browser.page.id"] === "page-0",
+			`expected browser.newPage() Create page to have ctx-5/page-0, got ${JSON.stringify(createPage?.attributes)}`,
+		);
+
+		const navigate = steps.find(
+			(s) => s.attributes["test.step.title"] === "Navigate",
+		);
+		assert(
+			navigate?.attributes["browser.context.id"] === "ctx-5" &&
+				navigate?.attributes["browser.page.id"] === "page-0",
+			`expected browser.newPage() Navigate to have ctx-5/page-0, got ${JSON.stringify(navigate?.attributes)}`,
+		);
 	}
 }
 

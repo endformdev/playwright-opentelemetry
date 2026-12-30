@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { BrowserContext, test as base } from "@playwright/test";
+import type { Browser, BrowserContext, test as base } from "@playwright/test";
 import type { CapturedApiRequest } from "../shared/api-requests";
 import { supportsScreencastScreenshots } from "../shared/screencast-screenshots";
 import {
@@ -53,6 +53,10 @@ type PlaywrightOpentelemetryFixtures = {
 type PlaywrightOpentelemetryWorkerFixtures = {
 	_playwrightOpentelemetryReporterCheck: void;
 	_playwrightOpentelemetryApiRequests: void;
+	/** Listeners for browsers created by the worker's `browser` fixture. */
+	_playwrightOpentelemetryNewBrowsers: Set<(browser: Browser) => void>;
+	/** Open browsers created by the worker's `browser` fixture. */
+	_playwrightOpentelemetryLiveBrowsers: Set<Browser>;
 	/** Listeners for contexts created from the worker's `browser` fixture. */
 	_playwrightOpentelemetryNewContexts: Set<(context: BrowserContext) => void>;
 	/** Open contexts created from the worker's `browser` fixture (including in `beforeAll`). */
@@ -92,6 +96,20 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			},
 			{ scope: "worker", auto: true },
 		],
+		_playwrightOpentelemetryNewBrowsers: [
+			// oxlint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture dependencies
+			async ({}, use) => {
+				await use(new Set());
+			},
+			{ scope: "worker" },
+		],
+		_playwrightOpentelemetryLiveBrowsers: [
+			// oxlint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture dependencies
+			async ({}, use) => {
+				await use(new Set());
+			},
+			{ scope: "worker" },
+		],
 		_playwrightOpentelemetryNewContexts: [
 			// oxlint-disable-next-line no-empty-pattern -- Playwright requires an object pattern for fixture dependencies
 			async ({}, use) => {
@@ -114,12 +132,18 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			async (
 				{
 					browser,
+					_playwrightOpentelemetryNewBrowsers,
+					_playwrightOpentelemetryLiveBrowsers,
 					_playwrightOpentelemetryNewContexts,
 					_playwrightOpentelemetryLiveContexts,
 				},
 				use,
 			) => {
 				captureBrowserNewContext(browser);
+				_playwrightOpentelemetryLiveBrowsers.add(browser);
+				for (const listener of _playwrightOpentelemetryNewBrowsers) {
+					listener(browser);
+				}
 				const trackLiveContext = (context: BrowserContext) => {
 					if (_playwrightOpentelemetryLiveContexts.has(context)) {
 						return;
@@ -143,6 +167,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				browser.on("context", onContext);
 				await use(browser);
 				browser.off("context", onContext);
+				_playwrightOpentelemetryLiveBrowsers.delete(browser);
 				_playwrightOpentelemetryLiveContexts.clear();
 			},
 			{ scope: "worker" },
@@ -208,6 +233,8 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					playwrightOpentelemetry,
 					trace,
 					browserPageTracker,
+					_playwrightOpentelemetryNewBrowsers: newBrowsers,
+					_playwrightOpentelemetryLiveBrowsers: liveBrowsers,
 					_playwrightOpentelemetryNewContexts: newContexts,
 					_playwrightOpentelemetryLiveContexts: liveContexts,
 				},
@@ -221,23 +248,28 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					rootDir: testInfo.config.rootDir,
 					browserPageTracker,
 					onContextDiscovered: (context) => {
-						// Fallback for Playwright < 1.60 where `browser.on("context")` is unavailable.
+						// Pure JS wrapper for Playwright < 1.60 where `browser.on("context")` is unavailable.
 						captureApiRequests(context.request);
-						for (const listener of newContexts) {
-							listener(context);
-						}
 					},
 				});
+				const addBrowser = (browser: Browser) => {
+					capture.addBrowser(browser);
+				};
 				const addContext = (context: BrowserContext) => {
 					capture.addContext(context);
 				};
+				newBrowsers.add(addBrowser);
 				newContexts.add(addContext);
+				for (const browser of liveBrowsers) {
+					capture.addBrowser(browser);
+				}
 				for (const context of liveContexts) {
 					capture.addContext(context);
 				}
 				try {
 					await use(capture);
 				} finally {
+					newBrowsers.delete(addBrowser);
 					newContexts.delete(addContext);
 					const handoff = capture.stop();
 					await handOffStepAttribution(handoff, config, { trace, testInfo });

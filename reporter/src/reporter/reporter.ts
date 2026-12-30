@@ -605,9 +605,6 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			: undefined;
 
 		const attribution = stepAttribution.take(step, {
-			locationOverride: isApiRequestWrapperFile(step.location?.file)
-				? apiRequest?.location
-				: undefined,
 			insideDefaultContextFixture,
 		});
 

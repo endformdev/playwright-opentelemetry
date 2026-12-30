@@ -638,9 +638,9 @@ describe("fixture browser span hierarchy", () => {
 		const ownerTab2 = createPageWithContext("about:blank", ctx0, "page@1");
 		const memberPage = createPageWithContext("about:blank", ctx1, "page@2");
 
-		expect(tracker.registerContext(ctx0)).toBe("ctx-0");
-		expect(tracker.registerContext(ctx0)).toBe("ctx-0");
-		expect(tracker.registerContext(ctx1)).toBe("ctx-1");
+		expect(tracker.contextIdFor(ctx0)).toBe("ctx-0");
+		expect(tracker.contextIdFor(ctx0)).toBe("ctx-0");
+		expect(tracker.contextIdFor(ctx1)).toBe("ctx-1");
 
 		tracker.registerPage(ownerTab1, ctx0);
 		tracker.registerPage(ownerTab2, ctx0);
@@ -651,8 +651,6 @@ describe("fixture browser span hierarchy", () => {
 		expect(tracker.pageIdForGuid("page@0")).toBe("page-0");
 		expect(tracker.pageIdForGuid("page@1")).toBe("page-1");
 		expect(tracker.pageIdForGuid("page@2")).toBe("page-2");
-		expect(tracker.contextIdForPageGuid("page@1")).toBe("ctx-0");
-		expect(tracker.contextIdForPageGuid("page@2")).toBe("ctx-1");
 
 		for (const [page, url] of [
 			[ownerTab1, "https://example.com/owner-1"],

@@ -3,16 +3,13 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import type { Browser, BrowserContext, TestInfo } from "@playwright/test";
 import type { ResolvedPlaywrightOpentelemetryConfig } from "../shared/config";
-import { filterRetainedDestinations } from "../shared/destinations";
+import { shouldRetainAnyDestination } from "../shared/destinations";
 import {
 	type FixtureHandoffTestInfo,
 	STEP_ATTRIBUTION_HANDOFF_FILE,
 	writeFixtureHandoffFile,
 } from "../shared/fixture-handoff";
-import {
-	type PlaywrightTraceOption,
-	shouldRetainPlaywrightTrace,
-} from "../shared/playwright-trace";
+import type { PlaywrightTraceOption } from "../shared/playwright-trace";
 import {
 	BROWSER_CONTEXT_WRAPPER_FILE,
 	type RecordedStepAttribution,
@@ -25,6 +22,7 @@ import {
 	type ServerCall,
 	type ServerInstrumentation,
 	type ServerListener,
+	serverBrowserInstrumentationOf,
 	serverInstrumentationOf,
 } from "./action-capture";
 import type { BrowserPageTracker } from "./browser-page-tracker";
@@ -39,36 +37,35 @@ interface PendingStepEntry {
 	contextGuid?: string;
 	pageId?: string;
 	pageGuid?: string;
+	startTime: number;
 	location?: StepAttributionLocation;
 	failed?: boolean;
 }
 
-interface BrowserContextRecording {
+interface NewContextRecording {
 	rootDir: string;
 	onNewContextStart(
+		browser: Browser,
 		location: StepAttributionLocation | undefined,
-	): PendingStepEntry;
-	onNewContextResolved(entry: PendingStepEntry, context: BrowserContext): void;
-	onNewContextFailed(entry: PendingStepEntry): void;
+	): PendingStepEntry | undefined;
+	onNewContextResolved(
+		entry: PendingStepEntry | undefined,
+		context: BrowserContext,
+	): void;
+	onNewContextFailed(entry: PendingStepEntry | undefined): void;
 }
 
-interface BrowserContextCaptureState {
+interface NewContextCaptureState {
 	/** Active test's recording. A worker runs one test at a time. */
-	recording?: BrowserContextRecording;
-	/** Guard against re-entrant `newContext()` calls. */
-	depth: number;
+	recording?: NewContextRecording;
 }
 
 // Shared on globalThis so ESM and CJS builds of this module share one state.
-const STATE_KEY = Symbol.for(
-	"playwright-opentelemetry.browser-context-capture",
-);
-const WRAPPED = Symbol.for("playwright-opentelemetry.browser-context-wrapper");
-const state = ((globalThis as { [STATE_KEY]?: BrowserContextCaptureState })[
+const STATE_KEY = Symbol.for("playwright-opentelemetry.new-context-capture");
+const WRAPPED = Symbol.for("playwright-opentelemetry.new-context-wrapper");
+const state = ((globalThis as { [STATE_KEY]?: NewContextCaptureState })[
 	STATE_KEY
-] ??= {
-	depth: 0,
-});
+] ??= {});
 
 /**
  * Wraps `Browser.newContext` without altering where Playwright says the
@@ -78,7 +75,7 @@ const state = ((globalThis as { [STATE_KEY]?: BrowserContextCaptureState })[
  */
 const createWrapper = vm.compileFunction(
 	`return function (...args) {
-	const call = begin();
+	const call = begin(this);
 	let result;
 	try {
 		result = Reflect.apply(original, this, args);
@@ -92,14 +89,15 @@ const createWrapper = vm.compileFunction(
 	{ filename: BROWSER_CONTEXT_WRAPPER_FILE },
 ) as <Call>(
 	original: AnyFunction,
-	begin: () => Call,
+	begin: (thisArg: unknown) => Call,
 	end: (call: Call, result: unknown, threwSync: boolean) => unknown,
 ) => AnyFunction;
 
 /**
  * Wraps `browser.newContext` (on the `Browser` prototype when available) so
- * each test can link every `Create context` step to its `browser.context.id`.
- * Does nothing while no test recording is active.
+ * each test can discover new contexts and, when server instrumentation is
+ * unavailable (e.g. remote browsers), link `Create context` steps to their
+ * `browser.context.id`. Does nothing while no test recording is active.
  */
 export function captureBrowserNewContext(browser: Browser): void {
 	try {
@@ -125,25 +123,25 @@ export function captureBrowserNewContext(browser: Browser): void {
 	}
 }
 
-export function resetBrowserContextCaptureForTest(): void {
+export function resetNewContextCaptureForTest(): void {
 	state.recording = undefined;
-	state.depth = 0;
 }
 
 interface ActiveNewContextCall {
-	recording: BrowserContextRecording;
-	entry: PendingStepEntry;
+	recording: NewContextRecording;
+	entry: PendingStepEntry | undefined;
 }
 
-function beginNewContext(): ActiveNewContextCall | undefined {
-	state.depth++;
+function beginNewContext(thisArg: unknown): ActiveNewContextCall | undefined {
 	const recording = state.recording;
-	if (state.depth > 1 || !recording) {
+	if (!recording) {
 		return undefined;
 	}
 	try {
-		const location = callSite(recording.rootDir);
-		const entry = recording.onNewContextStart(location);
+		const entry = recording.onNewContextStart(
+			thisArg as Browser,
+			callSite(recording.rootDir),
+		);
 		return { recording, entry };
 	} catch {
 		return undefined;
@@ -155,7 +153,6 @@ function endNewContext(
 	result: unknown,
 	threwSync: boolean,
 ): unknown {
-	state.depth--;
 	if (!call) {
 		return result;
 	}
@@ -188,20 +185,29 @@ const DONE = Promise.resolve();
 /**
  * Records `browser.context.id` and `browser.page.id` for Playwright API and
  * expect calls via in-process server instrumentation (`onBeforeCall` /
- * `onAfterCall`), plus `browser.newContext()` call sites via an invisible
- * wrapper. Degrades gracefully when server instrumentation is unavailable
- * (e.g. remote browsers or incompatible Playwright versions).
+ * `onAfterCall`), plus `browser.newContext()` fallback capture via an invisible
+ * wrapper when server instrumentation is unavailable (e.g. remote browsers).
+ * Degrades gracefully without blocking or failing tests.
  */
 export class StepAttributionCapture {
+	private readonly browsers = new Set<Browser>();
+	private readonly instrumentedBrowsers = new Set<Browser>();
 	private readonly contexts = new Set<BrowserContext>();
 	private readonly listeners: Array<{
 		instrumentation: ServerInstrumentation;
 		listener: ServerListener;
 	}> = [];
 	private readonly entries: PendingStepEntry[] = [];
+	private readonly openNewContextCalls = new Map<string, PendingStepEntry>();
+	private readonly recentNewContextByGuid = new Map<string, PendingStepEntry>();
+	private readonly openInternalNewPageCalls = new Map<
+		string,
+		PendingStepEntry
+	>();
 	private readonly openNewPageCalls = new Map<string, PendingStepEntry>();
-	private readonly previousRecording: BrowserContextRecording | undefined;
-	private readonly recording: BrowserContextRecording;
+	private readonly previousRecording: NewContextRecording | undefined;
+	private readonly recording: NewContextRecording;
+	private readonly now: () => number;
 	private defaultContextId: string | undefined;
 	private stopped = false;
 	private unsupported = false;
@@ -211,13 +217,19 @@ export class StepAttributionCapture {
 			rootDir: string;
 			browserPageTracker: BrowserPageTracker;
 			onContextDiscovered?: (context: BrowserContext) => void;
+			now?: () => number;
 		},
 	) {
+		this.now = options.now ?? (() => Date.now());
 		this.recording = {
 			rootDir: options.rootDir,
-			onNewContextStart: (location) => {
+			onNewContextStart: (browser, location) => {
+				if (this.instrumentedBrowsers.has(browser)) {
+					return undefined;
+				}
 				const entry: PendingStepEntry = {
 					kind: "new-context",
+					startTime: this.now(),
 					location,
 				};
 				this.entries.push(entry);
@@ -227,17 +239,51 @@ export class StepAttributionCapture {
 				if (this.stopped) {
 					return;
 				}
-				entry.contextId =
-					this.options.browserPageTracker.registerContext(context);
+				const contextId = this.options.browserPageTracker.contextIdFor(context);
+				if (entry) {
+					entry.contextId = contextId;
+				}
 				this.addContext(context);
 				this.options.onContextDiscovered?.(context);
 			},
 			onNewContextFailed: (entry) => {
-				entry.failed = true;
+				if (entry) {
+					entry.failed = true;
+				}
 			},
 		};
 		this.previousRecording = state.recording;
 		state.recording = this.recording;
+	}
+
+	/**
+	 * Subscribes to browser-level server instrumentation so `Browser.newContext`
+	 * (and `browser.newPage()`) calls are recorded with Playwright's exact step
+	 * location and resolved context/page guids.
+	 */
+	addBrowser(browser: Browser): void {
+		if (this.stopped || this.browsers.has(browser)) {
+			return;
+		}
+		this.browsers.add(browser);
+		if (this.unsupported) {
+			return;
+		}
+		try {
+			const instrumentation = serverBrowserInstrumentationOf(browser);
+			if (!instrumentation) {
+				return;
+			}
+			const listener = this.createBrowserListener(instrumentation.browser);
+			instrumentation.server.addListener(listener, null);
+			this.listeners.push({
+				instrumentation: instrumentation.server,
+				listener,
+			});
+			this.instrumentedBrowsers.add(browser);
+		} catch {
+			// Falls back to the JS `browser.newContext` wrapper.
+		}
 	}
 
 	/**
@@ -250,7 +296,7 @@ export class StepAttributionCapture {
 		}
 		this.addContext(context);
 		this.defaultContextId =
-			this.options.browserPageTracker.registerContext(context);
+			this.options.browserPageTracker.contextIdFor(context);
 	}
 
 	addContext(context: BrowserContext): void {
@@ -258,7 +304,7 @@ export class StepAttributionCapture {
 			return;
 		}
 		this.contexts.add(context);
-		const contextId = this.options.browserPageTracker.registerContext(context);
+		const contextId = this.options.browserPageTracker.contextIdFor(context);
 		if (this.unsupported) {
 			return;
 		}
@@ -267,7 +313,7 @@ export class StepAttributionCapture {
 			if (!instrumentation) {
 				return;
 			}
-			const listener = this.createListener(contextId);
+			const listener = this.createContextListener(contextId);
 			instrumentation.server.addListener(listener, instrumentation.context);
 			this.listeners.push({
 				instrumentation: instrumentation.server,
@@ -289,6 +335,9 @@ export class StepAttributionCapture {
 				state.recording = this.previousRecording;
 			}
 			this.removeListeners();
+			this.openNewContextCalls.clear();
+			this.recentNewContextByGuid.clear();
+			this.openInternalNewPageCalls.clear();
 			this.openNewPageCalls.clear();
 		}
 
@@ -306,9 +355,6 @@ export class StepAttributionCapture {
 				entry.contextId ??
 				(entry.contextGuid
 					? this.options.browserPageTracker.contextIdForGuid(entry.contextGuid)
-					: undefined) ??
-				(entry.pageGuid
-					? this.options.browserPageTracker.contextIdForPageGuid(entry.pageGuid)
 					: undefined);
 
 			if (!contextId && !pageId) {
@@ -321,6 +367,7 @@ export class StepAttributionCapture {
 				...(entry.method ? { method: entry.method } : {}),
 				...(contextId ? { contextId } : {}),
 				...(pageId ? { pageId } : {}),
+				startTime: entry.startTime,
 				...(entry.location ? { location: entry.location } : {}),
 			});
 		}
@@ -333,7 +380,7 @@ export class StepAttributionCapture {
 		};
 	}
 
-	private createListener(contextId: string): ServerListener {
+	private createBrowserListener(serverBrowser: unknown): ServerListener {
 		const listen =
 			(handle: (call: ServerCall) => void) =>
 			(...args: unknown[]): Promise<void> => {
@@ -352,16 +399,132 @@ export class StepAttributionCapture {
 
 		return {
 			onBeforeCall: listen((call) => {
-				this.recordBeforeCall(call, contextId);
+				if (
+					call.sdkObject !== serverBrowser &&
+					call.sdkObject.attribution.browser !== serverBrowser
+				) {
+					return;
+				}
+				this.recordBrowserBeforeCall(call);
 			}),
 			onAfterCall: listen((call) => {
-				this.recordAfterCall(call);
+				if (
+					call.sdkObject !== serverBrowser &&
+					call.sdkObject.attribution.browser !== serverBrowser
+				) {
+					return;
+				}
+				this.recordBrowserAfterCall(call);
 			}),
 		};
 	}
 
-	private recordBeforeCall(call: ServerCall, contextId: string): void {
+	private recordBrowserBeforeCall(call: ServerCall): void {
+		if (
+			!call.internal &&
+			call.method === "newContext" &&
+			(call.type === "Browser" || call.type === undefined)
+		) {
+			if (call.location && isInternalFixtureFile(call.location.file)) {
+				return;
+			}
+			const location = call.location
+				? normalizeLocation(call.location, this.options.rootDir)
+				: undefined;
+			const entry: PendingStepEntry = {
+				kind: "new-context",
+				startTime: this.now(),
+				location,
+			};
+			this.entries.push(entry);
+			this.openNewContextCalls.set(call.id, entry);
+			return;
+		}
+
+		// `browser.newPage()` runs `Browser.newContext` (reported) followed by an
+		// internal `BrowserContext.newPage` on the newly created context. Link the
+		// created page back to that `new-context` entry so the `Create page` step
+		// gets both `browser.context.id` and `browser.page.id`.
+		if (
+			call.internal &&
+			call.method === "newPage" &&
+			(call.type === "BrowserContext" || call.type === undefined)
+		) {
+			const contextGuid =
+				typeof call.sdkObject.attribution.context?.guid === "string"
+					? call.sdkObject.attribution.context.guid
+					: undefined;
+			const pendingContext = contextGuid
+				? this.recentNewContextByGuid.get(contextGuid)
+				: undefined;
+			if (pendingContext && !pendingContext.pageGuid) {
+				this.recentNewContextByGuid.delete(contextGuid!);
+				this.openInternalNewPageCalls.set(call.id, pendingContext);
+			}
+		}
+	}
+
+	private recordBrowserAfterCall(call: ServerCall): void {
+		const newContextEntry = this.openNewContextCalls.get(call.id);
+		if (newContextEntry) {
+			this.openNewContextCalls.delete(call.id);
+			if (call.failed || !call.resultContextGuid) {
+				newContextEntry.failed = true;
+			} else {
+				newContextEntry.contextGuid = call.resultContextGuid;
+				this.recentNewContextByGuid.set(
+					call.resultContextGuid,
+					newContextEntry,
+				);
+			}
+			return;
+		}
+
+		const internalNewPageEntry = this.openInternalNewPageCalls.get(call.id);
+		if (internalNewPageEntry) {
+			this.openInternalNewPageCalls.delete(call.id);
+			if (!call.failed && call.resultPageGuid) {
+				internalNewPageEntry.pageGuid ??= call.resultPageGuid;
+			}
+		}
+	}
+
+	private createContextListener(contextId: string): ServerListener {
+		const listen =
+			(handle: (call: ServerCall) => void) =>
+			(...args: unknown[]): Promise<void> => {
+				try {
+					const call = parseServerCall(args);
+					if (call) {
+						handle(call);
+					} else {
+						this.giveUp();
+					}
+				} catch {
+					// Never let a test fail or wait over instrumentation.
+				}
+				return DONE;
+			};
+
+		return {
+			onBeforeCall: listen((call) => {
+				this.recordContextBeforeCall(call, contextId);
+			}),
+			onAfterCall: listen((call) => {
+				this.recordContextAfterCall(call);
+			}),
+		};
+	}
+
+	private recordContextBeforeCall(call: ServerCall, contextId: string): void {
 		if (call.internal) {
+			return;
+		}
+		// Playwright's route registration (`group: "route"`) never emits a step.
+		if (
+			call.method === "setNetworkInterceptionPatterns" &&
+			(call.type === "BrowserContext" || call.type === undefined)
+		) {
 			return;
 		}
 		if (call.location && isInternalFixtureFile(call.location.file)) {
@@ -371,10 +534,12 @@ export class StepAttributionCapture {
 		const location = call.location
 			? normalizeLocation(call.location, this.options.rootDir)
 			: undefined;
-		const contextGuid =
-			typeof call.sdkObject.attribution.context?.guid === "string"
-				? call.sdkObject.attribution.context.guid
-				: undefined;
+		// Drop location-less calls (such as fixture `Route.continue` handlers)
+		// unless they match one of Playwright's built-in fixture steps.
+		if (!location && !isBuiltInFixtureCall(call)) {
+			return;
+		}
+
 		const pageGuid =
 			typeof call.sdkObject.attribution.page?.guid === "string"
 				? call.sdkObject.attribution.page.guid
@@ -385,8 +550,8 @@ export class StepAttributionCapture {
 			type: call.type,
 			method: call.method,
 			contextId,
-			contextGuid,
 			pageGuid,
+			startTime: this.now(),
 			location,
 		};
 		this.entries.push(entry);
@@ -399,7 +564,7 @@ export class StepAttributionCapture {
 		}
 	}
 
-	private recordAfterCall(call: ServerCall): void {
+	private recordContextAfterCall(call: ServerCall): void {
 		const entry = this.openNewPageCalls.get(call.id);
 		if (!entry) {
 			return;
@@ -425,8 +590,27 @@ export class StepAttributionCapture {
 			return;
 		}
 		this.unsupported = true;
+		this.instrumentedBrowsers.clear();
 		this.removeListeners();
 	}
+}
+
+function isBuiltInFixtureCall(call: ServerCall): boolean {
+	if (
+		call.method === "newPage" &&
+		(call.type === "BrowserContext" || call.type === undefined)
+	) {
+		return true;
+	}
+	if (
+		call.method === "close" &&
+		(call.type === "BrowserContext" ||
+			call.type === "Page" ||
+			call.type === undefined)
+	) {
+		return true;
+	}
+	return false;
 }
 
 type HandOffStepAttributionOptions = {
@@ -445,20 +629,10 @@ export async function handOffStepAttribution(
 	options: HandOffStepAttributionOptions,
 ): Promise<void> {
 	try {
-		if (!handoff.defaultContextId && handoff.calls.length === 0) {
-			return;
-		}
-
-		const retainsTrace = (trace: PlaywrightTraceOption | null) =>
-			shouldRetainPlaywrightTrace(trace ?? options.trace, options.testInfo);
-		const retained =
-			(config.storeTraceZip && retainsTrace(config.trace)) ||
-			[config.otlpDestinations, config.playwrightTraceApiDestinations].some(
-				(destinations) =>
-					filterRetainedDestinations(destinations, config.trace, retainsTrace)
-						.length > 0,
-			);
-		if (!retained) {
+		if (
+			(!handoff.defaultContextId && handoff.calls.length === 0) ||
+			!shouldRetainAnyDestination(config, options)
+		) {
 			return;
 		}
 
@@ -487,10 +661,9 @@ const PLAYWRIGHT_PACKAGE_FILE =
 	/[/\\]node_modules[/\\](?:playwright|playwright-core|@playwright[/\\]test)[/\\]/;
 
 const INTERNAL_FIXTURE_FILE_PATTERNS = [
-	/(?:^|\/)dist\/playwright-opentelemetry-fixture-[^/]+\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)dist\/fixture\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)dist\/fixture\/index\.(?:mjs|cjs|js)$/,
-	/(?:^|\/)src\/fixture\/(?:playwright-opentelemetry-fixture|browser-context-capture|screencast-capture|api-request-capture|step-attribution-capture)\.ts$/,
+	/(?:^|\/)playwright-opentelemetry(?:\/[^/]+)?\/(?:reporter\/)?dist\/(?:fixture|playwright-opentelemetry-fixture-[^/]+)\.(?:mjs|cjs|js)$/,
+	/(?:^|\/)playwright-opentelemetry(?:\/[^/]+)?\/(?:reporter\/)?dist\/fixture\/index\.(?:mjs|cjs|js)$/,
+	/(?:^|\/)playwright-opentelemetry(?:\/[^/]+)?\/(?:reporter\/)?src\/fixture\/(?:playwright-opentelemetry-fixture|browser-context-capture|screencast-capture|api-request-capture|step-attribution-capture)\.ts$/,
 ] as const;
 
 function isInternalFixtureFile(filePath: string): boolean {

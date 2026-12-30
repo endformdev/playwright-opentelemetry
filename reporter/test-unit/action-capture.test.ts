@@ -713,6 +713,30 @@ describe("parseServerCall", () => {
 			box: undefined,
 			resultPageGuid: "page@created",
 		});
+
+		expect(
+			parseServerCall([
+				{
+					metadata: {
+						id: "call@12",
+						type: "Browser",
+						method: "newContext",
+						result: { context: { _guid: "browser-context@created" } },
+					},
+				},
+				sdkWithContext,
+			]),
+		).toEqual({
+			id: "call@12",
+			type: "Browser",
+			method: "newContext",
+			internal: false,
+			failed: false,
+			sdkObject: sdkWithContext,
+			point: undefined,
+			box: undefined,
+			resultContextGuid: "browser-context@created",
+		});
 	});
 });
 

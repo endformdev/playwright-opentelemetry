@@ -7,7 +7,7 @@ import { BrowserPageTracker } from "../src/fixture/browser-page-tracker";
 import {
 	captureBrowserNewContext,
 	handOffStepAttribution,
-	resetBrowserContextCaptureForTest,
+	resetNewContextCaptureForTest,
 	StepAttributionCapture,
 } from "../src/fixture/step-attribution-capture";
 import type { TestTraceContext } from "../src/fixture/trace-context";
@@ -58,6 +58,31 @@ function createFakeBrowserClass() {
 	};
 }
 
+function createInstrumentedBrowser(guid: string) {
+	const listeners: Array<{
+		onBeforeCall?: (...args: unknown[]) => Promise<void>;
+		onAfterCall?: (...args: unknown[]) => Promise<void>;
+	}> = [];
+	const removeListener = vi.fn();
+	const serverBrowser = {
+		guid,
+		attribution: {} as Record<string, unknown>,
+		instrumentation: {
+			addListener: vi.fn((listener) => listeners.push(listener)),
+			removeListener,
+		},
+	};
+	serverBrowser.attribution.browser = serverBrowser;
+	const browser = {
+		_guid: guid,
+		_connection: { toImpl: () => serverBrowser },
+		async newContext() {
+			return { _guid: "browser-context@0" } as unknown as BrowserContext;
+		},
+	} as unknown as Browser;
+	return { browser, serverBrowser, listeners, removeListener };
+}
+
 function createInstrumentedContext(guid: string) {
 	const listeners: Array<{
 		onBeforeCall?: (...args: unknown[]) => Promise<void>;
@@ -90,12 +115,12 @@ function createPage(guid: string, context: BrowserContext): Page {
 	return page;
 }
 
-describe("browser.newContext capture", () => {
+describe("browser.newContext fallback wrapper", () => {
 	afterEach(() => {
-		resetBrowserContextCaptureForTest();
+		resetNewContextCaptureForTest();
 	});
 
-	it("records newContext calls with relative call sites while staying off Playwright's stack", async () => {
+	it("records newContext calls with relative call sites when browser instrumentation is absent, staying off Playwright's stack", async () => {
 		const FakeBrowser = createFakeBrowserClass();
 		const browser = new FakeBrowser();
 		captureBrowserNewContext(browser as unknown as Browser);
@@ -104,12 +129,14 @@ describe("browser.newContext capture", () => {
 		captureBrowserNewContext(browser as unknown as Browser);
 		expect(FakeBrowser.prototype.newContext).toBe(wrapped);
 
+		let now = 1000;
 		const tracker = new BrowserPageTracker(createTraceContext());
 		const discovered: BrowserContext[] = [];
 		const capture = new StepAttributionCapture({
 			rootDir: ROOT_DIR,
 			browserPageTracker: tracker,
 			onContextDiscovered: (ctx) => discovered.push(ctx),
+			now: () => (now += 10),
 		});
 
 		const ctxA = await browser.newContext();
@@ -121,6 +148,7 @@ describe("browser.newContext capture", () => {
 		expect(handoff.calls[0]).toEqual({
 			kind: "new-context",
 			contextId: "ctx-0",
+			startTime: 1010,
 			location: {
 				file: THIS_FILE,
 				line: expect.any(Number),
@@ -130,6 +158,7 @@ describe("browser.newContext capture", () => {
 		expect(handoff.calls[1]).toEqual({
 			kind: "new-context",
 			contextId: "ctx-1",
+			startTime: 1020,
 			location: {
 				file: THIS_FILE,
 				line: handoff.calls[0].location!.line + 1,
@@ -184,14 +213,138 @@ describe("browser.newContext capture", () => {
 
 describe("StepAttributionCapture", () => {
 	afterEach(() => {
-		resetBrowserContextCaptureForTest();
+		resetNewContextCaptureForTest();
 	});
 
-	it("records onBeforeCall page/context attribution, links newPage result guids, and ignores internal calls", async () => {
+	it("records Browser.newContext and browser.newPage() via browser-level instrumentation without duplicating wrapper entries", async () => {
+		let now = 5000;
 		const tracker = new BrowserPageTracker(createTraceContext());
 		const capture = new StepAttributionCapture({
 			rootDir: ROOT_DIR,
 			browserPageTracker: tracker,
+			now: () => (now += 25),
+		});
+
+		const { browser, serverBrowser, listeners, removeListener } =
+			createInstrumentedBrowser("browser@1");
+		captureBrowserNewContext(browser);
+		capture.addBrowser(browser);
+
+		// Calling browser.newContext() through the wrapper does not duplicate
+		// the entry when browser instrumentation is active, while still registering ctx-0.
+		const ctx0 = await browser.newContext();
+
+		// Simulate Browser.newContext server events for ctx-0 (helper / multi-line await).
+		const newCtxProgress = {
+			metadata: {
+				id: "call@new-ctx-0",
+				type: "Browser",
+				method: "newContext",
+				location: {
+					file: path.join(ROOT_DIR, "test-e2e/actors.spec.ts"),
+					line: 20,
+					column: 16,
+				},
+			},
+		};
+		await listeners[0].onBeforeCall!(newCtxProgress, serverBrowser);
+		await listeners[0].onAfterCall!(
+			{
+				metadata: {
+					...newCtxProgress.metadata,
+					result: { context: { _guid: "browser-context@0" } },
+				},
+			},
+			serverBrowser,
+		);
+
+		// Simulate browser.newPage() -> Browser.newContext followed by internal BrowserContext.newPage.
+		const ctx1 = { _guid: "browser-context@1" } as unknown as BrowserContext;
+		tracker.contextIdFor(ctx1);
+		const pageFromBrowser = createPage("page@from-browser", ctx1);
+		tracker.registerPage(pageFromBrowser, ctx1);
+
+		const newPageCtxProgress = {
+			metadata: {
+				id: "call@new-ctx-1",
+				type: "Browser",
+				method: "newContext",
+				location: {
+					file: path.join(ROOT_DIR, "test-e2e/actors.spec.ts"),
+					line: 27,
+					column: 29,
+				},
+			},
+		};
+		await listeners[0].onBeforeCall!(newPageCtxProgress, serverBrowser);
+		await listeners[0].onAfterCall!(
+			{
+				metadata: {
+					...newPageCtxProgress.metadata,
+					result: { context: { _guid: "browser-context@1" } },
+				},
+			},
+			serverBrowser,
+		);
+		const internalNewPageSdk = {
+			attribution: {
+				browser: serverBrowser,
+				context: { guid: "browser-context@1" },
+			},
+		};
+		await listeners[0].onBeforeCall!(
+			{
+				metadata: {
+					id: "call@internal-new-page",
+					type: "BrowserContext",
+					method: "newPage",
+					internal: true,
+				},
+			},
+			internalNewPageSdk,
+		);
+		await listeners[0].onAfterCall!(
+			{
+				metadata: {
+					id: "call@internal-new-page",
+					type: "BrowserContext",
+					method: "newPage",
+					internal: true,
+					result: { page: { _guid: "page@from-browser" } },
+				},
+			},
+			internalNewPageSdk,
+		);
+
+		expect(tracker.contextIdFor(ctx0)).toBe("ctx-0");
+		const handoff = capture.stop();
+		expect(handoff).toEqual({
+			calls: [
+				{
+					kind: "new-context",
+					contextId: "ctx-0",
+					startTime: 5025,
+					location: { file: "test-e2e/actors.spec.ts", line: 20, column: 16 },
+				},
+				{
+					kind: "new-context",
+					contextId: "ctx-1",
+					pageId: "page-0",
+					startTime: 5050,
+					location: { file: "test-e2e/actors.spec.ts", line: 27, column: 29 },
+				},
+			],
+		});
+		expect(removeListener).toHaveBeenCalledWith(listeners[0]);
+	});
+
+	it("records onBeforeCall page/context attribution, links newPage result guids, and filters fixture and location-less route noise", async () => {
+		let now = 2000;
+		const tracker = new BrowserPageTracker(createTraceContext());
+		const capture = new StepAttributionCapture({
+			rootDir: ROOT_DIR,
+			browserPageTracker: tracker,
+			now: () => (now += 50),
 		});
 
 		const owner = createInstrumentedContext("browser-context@owner");
@@ -252,6 +405,30 @@ describe("StepAttributionCapture", () => {
 			},
 		);
 
+		// User project compiled to dist/fixture.js (outside playwright-opentelemetry)
+		// is NOT treated as an internal fixture.
+		const userAppFile = "/user-app/dist/fixture.js";
+		await owner.listeners[0].onBeforeCall!(
+			{
+				metadata: {
+					id: "call@user-fixture",
+					type: "Frame",
+					method: "click",
+					location: {
+						file: userAppFile,
+						line: 4,
+						column: 10,
+					},
+				},
+			},
+			{
+				attribution: {
+					context: { guid: "browser-context@owner" },
+					page: { guid: "page@owner" },
+				},
+			},
+		);
+
 		// Expect call on memberPage (Playwright 1.61-1.62 shape)
 		await member.listeners[0].onBeforeCall!(
 			{
@@ -272,7 +449,33 @@ describe("StepAttributionCapture", () => {
 			},
 		);
 
-		// Internal call and internal fixture call are ignored.
+		// Location-less built-in fixture close IS kept; location-less Route.continue and
+		// setNetworkInterceptionPatterns are dropped.
+		await owner.listeners[0].onBeforeCall!(
+			{
+				metadata: {
+					id: "call@route-continue",
+					type: "Route",
+					method: "continue",
+				},
+			},
+			{ attribution: { context: { guid: "browser-context@owner" } } },
+		);
+		await owner.listeners[0].onBeforeCall!(
+			{
+				metadata: {
+					id: "call@route-install",
+					type: "BrowserContext",
+					method: "setNetworkInterceptionPatterns",
+					location: {
+						file: path.join(ROOT_DIR, "test-e2e/actors.spec.ts"),
+						line: 9,
+						column: 1,
+					},
+				},
+			},
+			{ attribution: { context: { guid: "browser-context@owner" } } },
+		);
 		await owner.listeners[0].onBeforeCall!(
 			{
 				metadata: {
@@ -292,14 +495,24 @@ describe("StepAttributionCapture", () => {
 		await owner.listeners[0].onBeforeCall!(
 			{
 				metadata: {
-					id: "call@fixture-route",
-					type: "BrowserContext",
-					method: "setNetworkInterceptionPatterns",
+					id: "call@fixture-internal",
+					type: "Page",
+					method: "evaluate",
 					location: {
-						file: "/repo/reporter/dist/fixture.mjs",
+						file: "/repo/playwright-opentelemetry/reporter/dist/fixture.mjs",
 						line: 100,
 						column: 12,
 					},
+				},
+			},
+			{ attribution: { context: { guid: "browser-context@owner" } } },
+		);
+		await owner.listeners[0].onBeforeCall!(
+			{
+				metadata: {
+					id: "call@builtin-close",
+					type: "BrowserContext",
+					method: "close",
 				},
 			},
 			{ attribution: { context: { guid: "browser-context@owner" } } },
@@ -315,6 +528,7 @@ describe("StepAttributionCapture", () => {
 					method: "newPage",
 					contextId: "ctx-1",
 					pageId: "page-1",
+					startTime: 2050,
 					location: { file: "test-e2e/actors.spec.ts", line: 10, column: 28 },
 				},
 				{
@@ -323,7 +537,21 @@ describe("StepAttributionCapture", () => {
 					method: "click",
 					contextId: "ctx-0",
 					pageId: "page-0",
+					startTime: 2100,
 					location: { file: "test-e2e/actors.spec.ts", line: 15, column: 18 },
+				},
+				{
+					kind: "call",
+					type: "Frame",
+					method: "click",
+					contextId: "ctx-0",
+					pageId: "page-0",
+					startTime: 2150,
+					location: {
+						file: path.relative(ROOT_DIR, userAppFile).replace(/\\/g, "/"),
+						line: 4,
+						column: 10,
+					},
 				},
 				{
 					kind: "call",
@@ -331,7 +559,15 @@ describe("StepAttributionCapture", () => {
 					method: "expect",
 					contextId: "ctx-1",
 					pageId: "page-1",
+					startTime: 2200,
 					location: { file: "test-e2e/actors.spec.ts", line: 16, column: 40 },
+				},
+				{
+					kind: "call",
+					type: "BrowserContext",
+					method: "close",
+					contextId: "ctx-0",
+					startTime: 2250,
 				},
 			],
 		});
@@ -345,8 +581,10 @@ describe("StepAttributionCapture", () => {
 			rootDir: ROOT_DIR,
 			browserPageTracker: tracker,
 		});
+		const remoteBrowser = {} as unknown as Browser;
 		const remoteContext = {} as unknown as BrowserContext;
 
+		capture.addBrowser(remoteBrowser);
 		capture.setDefaultContext(remoteContext);
 		expect(capture.stop()).toEqual({
 			defaultContextId: "ctx-0",
@@ -380,6 +618,7 @@ describe("step attribution handoff", () => {
 				method: "click",
 				contextId: "ctx-0",
 				pageId: "page-0",
+				startTime: 1_700_000_000_000,
 				location: { file: "app.spec.ts", line: 12, column: 14 },
 			},
 		],
