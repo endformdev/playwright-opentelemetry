@@ -624,6 +624,138 @@ describe("fixture browser span hierarchy", () => {
 
 		expect(traceContext.spans).toHaveLength(0);
 	});
+
+	it("assigns per-test browser.context.id across contexts and stamps it on page, route, and HTTP spans", async () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const ctx0 = {
+			_guid: "browser-context@0",
+		} as unknown as import("@playwright/test").BrowserContext;
+		const ctx1 = {
+			_guid: "browser-context@1",
+		} as unknown as import("@playwright/test").BrowserContext;
+		const ownerTab1 = createPageWithContext("about:blank", ctx0, "page@0");
+		const ownerTab2 = createPageWithContext("about:blank", ctx0, "page@1");
+		const memberPage = createPageWithContext("about:blank", ctx1, "page@2");
+
+		expect(tracker.contextIdFor(ctx0)).toBe("ctx-0");
+		expect(tracker.contextIdFor(ctx0)).toBe("ctx-0");
+		expect(tracker.contextIdFor(ctx1)).toBe("ctx-1");
+
+		tracker.registerPage(ownerTab1, ctx0);
+		tracker.registerPage(ownerTab2, ctx0);
+		tracker.registerPage(memberPage, ctx1);
+
+		expect(tracker.contextIdForGuid("browser-context@0")).toBe("ctx-0");
+		expect(tracker.contextIdForGuid("browser-context@1")).toBe("ctx-1");
+		expect(tracker.pageIdForGuid("page@0")).toBe("page-0");
+		expect(tracker.pageIdForGuid("page@1")).toBe("page-1");
+		expect(tracker.pageIdForGuid("page@2")).toBe("page-2");
+
+		for (const [page, url] of [
+			[ownerTab1, "https://example.com/owner-1"],
+			[ownerTab2, "https://example.com/owner-2"],
+			[memberPage, "https://example.com/member"],
+		] as const) {
+			tracker.startDocumentNavigation(
+				createRequest({ page, url, isNavigationRequest: true }),
+			);
+		}
+		tracker.handleFrameNavigated(ownerTab2, "https://example.com/owner-2/edit");
+		await captureNetworkRequest(
+			traceContext,
+			tracker,
+			ownerTab2,
+			"owner-api.json",
+		);
+		await captureNetworkRequest(
+			traceContext,
+			tracker,
+			memberPage,
+			"member-api.json",
+		);
+
+		const owner1Span = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/owner-1",
+		);
+		const owner2Span = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/owner-2",
+		);
+		const owner2RouteSpan = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/owner-2/edit",
+		);
+		const memberSpan = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/member",
+		);
+		const ownerHttpSpan = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/owner-api.json",
+		);
+		const memberHttpSpan = traceContext.spans.find(
+			(span) => span.attributes["url.path"] === "/member-api.json",
+		);
+
+		expect(owner1Span?.attributes).toEqual(
+			expect.objectContaining({
+				"browser.context.id": "ctx-0",
+				"browser.page.id": "page-0",
+			}),
+		);
+		expect(owner2Span?.attributes).toEqual(
+			expect.objectContaining({
+				"browser.context.id": "ctx-0",
+				"browser.page.id": "page-1",
+			}),
+		);
+		expect(owner2RouteSpan?.attributes).toEqual(
+			expect.objectContaining({
+				"browser.context.id": "ctx-0",
+				"browser.page.id": "page-1",
+			}),
+		);
+		expect(memberSpan?.attributes).toEqual(
+			expect.objectContaining({
+				"browser.context.id": "ctx-1",
+				"browser.page.id": "page-2",
+			}),
+		);
+		expect(ownerHttpSpan?.attributes).toEqual(
+			expect.objectContaining({
+				"browser.context.id": "ctx-0",
+				"browser.page.id": "page-1",
+				"browser.request.route_association": "active-route",
+			}),
+		);
+		expect(memberHttpSpan?.attributes).toEqual(
+			expect.objectContaining({
+				"browser.context.id": "ctx-1",
+				"browser.page.id": "page-2",
+				"browser.request.route_association": "active-page",
+			}),
+		);
+	});
+
+	it("backfills browser.context.id on an active page span when registerPage supplies the context later", () => {
+		const traceContext = createTraceContext();
+		const tracker = new BrowserPageTracker(traceContext);
+		const ctx = {} as import("@playwright/test").BrowserContext;
+		const page = createPage("about:blank");
+
+		tracker.startDocumentNavigation(
+			createRequest({
+				page,
+				url: "https://example.com/early",
+				isNavigationRequest: true,
+			}),
+		);
+		expect(traceContext.spans[0].attributes).not.toHaveProperty(
+			"browser.context.id",
+		);
+
+		tracker.registerPage(page, ctx);
+		expect(traceContext.spans[0].attributes["browser.context.id"]).toBe(
+			"ctx-0",
+		);
+	});
 });
 
 async function captureNetworkRequest(
@@ -646,6 +778,8 @@ async function captureNetworkRequest(
 		traceContext,
 		parentSpanId: parent.spanId,
 		routeAssociation: parent.routeAssociation,
+		pageId: parent.pageId,
+		contextId: parent.contextId,
 	});
 	await propagateRouteTraceHeaders({
 		route,
@@ -695,6 +829,22 @@ function createPage(initialUrl: string): Page {
 		url: () => initialUrl,
 		mainFrame: () => frame,
 	} as Page;
+	(frame as { page: () => Page }).page = () => page;
+	return page;
+}
+
+function createPageWithContext(
+	initialUrl: string,
+	context: import("@playwright/test").BrowserContext,
+	guid?: string,
+): Page {
+	const frame = {};
+	const page = {
+		_guid: guid,
+		url: () => initialUrl,
+		context: () => context,
+		mainFrame: () => frame,
+	} as unknown as Page;
 	(frame as { page: () => Page }).page = () => page;
 	return page;
 }

@@ -7,6 +7,8 @@ export interface StoreRequestTraceContextOptions {
 	traceContext: TestTraceContext;
 	parentSpanId: string;
 	routeAssociation: "active-route" | "active-page" | "root";
+	pageId?: string;
+	contextId?: string;
 }
 
 export interface PropagateRouteTraceHeadersOptions {
@@ -21,6 +23,8 @@ export function storeRequestTraceContext({
 	traceContext,
 	parentSpanId,
 	routeAssociation,
+	pageId,
+	contextId,
 }: StoreRequestTraceContextOptions): string {
 	const spanId = generateSpanId();
 
@@ -29,6 +33,8 @@ export function storeRequestTraceContext({
 		spanId,
 		parentSpanId,
 		routeAssociation,
+		...(pageId ? { pageId } : {}),
+		...(contextId ? { contextId } : {}),
 	});
 
 	return spanId;

@@ -660,6 +660,84 @@ describe("parseServerCall", () => {
 			parseServerCall([{ id: "call@1", method: "click" }]),
 		).toBeUndefined();
 	});
+
+	it("extracts type, location, context attribution, and newPage resultPageGuid", () => {
+		const sdkWithContext = {
+			attribution: {
+				context: { guid: "browser-context@1" },
+				page: { guid: "page@1" },
+			},
+		};
+		expect(
+			parseServerCall([
+				{
+					metadata: {
+						id: "call@10",
+						type: "Frame",
+						method: "expect",
+						location: { file: "/tests/app.spec.ts", line: 12, column: 28 },
+					},
+				},
+				sdkWithContext,
+			]),
+		).toEqual({
+			id: "call@10",
+			type: "Frame",
+			method: "expect",
+			internal: false,
+			failed: false,
+			sdkObject: sdkWithContext,
+			point: undefined,
+			box: undefined,
+			location: { file: "/tests/app.spec.ts", line: 12, column: 28 },
+		});
+
+		expect(
+			parseServerCall([
+				sdkWithContext,
+				{
+					id: "call@11",
+					type: "BrowserContext",
+					method: "newPage",
+					result: { page: { _object: { guid: "page@created" } } },
+				},
+			]),
+		).toEqual({
+			id: "call@11",
+			type: "BrowserContext",
+			method: "newPage",
+			internal: false,
+			failed: false,
+			sdkObject: sdkWithContext,
+			point: undefined,
+			box: undefined,
+			resultPageGuid: "page@created",
+		});
+
+		expect(
+			parseServerCall([
+				{
+					metadata: {
+						id: "call@12",
+						type: "Browser",
+						method: "newContext",
+						result: { context: { _guid: "browser-context@created" } },
+					},
+				},
+				sdkWithContext,
+			]),
+		).toEqual({
+			id: "call@12",
+			type: "Browser",
+			method: "newContext",
+			internal: false,
+			failed: false,
+			sdkObject: sdkWithContext,
+			point: undefined,
+			box: undefined,
+			resultContextGuid: "browser-context@created",
+		});
+	});
 });
 
 describe("ActionCapture", () => {

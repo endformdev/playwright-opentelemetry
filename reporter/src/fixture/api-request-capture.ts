@@ -16,17 +16,14 @@ import {
 	RECORDED_RESPONSE_HEADERS,
 } from "../shared/api-requests";
 import type { ResolvedPlaywrightOpentelemetryConfig } from "../shared/config";
-import { filterRetainedDestinations } from "../shared/destinations";
+import { shouldRetainAnyDestination } from "../shared/destinations";
 import {
 	API_REQUESTS_HANDOFF_FILE,
 	type FixtureHandoffTestInfo,
 	writeFixtureHandoffFile,
 } from "../shared/fixture-handoff";
 import { generateSpanId, traceparentHeader } from "../shared/otel";
-import {
-	type PlaywrightTraceOption,
-	shouldRetainPlaywrightTrace,
-} from "../shared/playwright-trace";
+import type { PlaywrightTraceOption } from "../shared/playwright-trace";
 
 const CAPTURED_METHODS = [
 	"delete",
@@ -372,16 +369,7 @@ export async function handOffApiRequests(
 	options: HandOffApiRequestsOptions,
 ): Promise<void> {
 	try {
-		const retainsTrace = (trace: PlaywrightTraceOption | null) =>
-			shouldRetainPlaywrightTrace(trace ?? options.trace, options.testInfo);
-		const retained =
-			(config.storeTraceZip && retainsTrace(config.trace)) ||
-			[config.otlpDestinations, config.playwrightTraceApiDestinations].some(
-				(destinations) =>
-					filterRetainedDestinations(destinations, config.trace, retainsTrace)
-						.length > 0,
-			);
-		if (requests.length === 0 || !retained) {
+		if (requests.length === 0 || !shouldRetainAnyDestination(config, options)) {
 			return;
 		}
 

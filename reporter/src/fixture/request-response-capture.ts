@@ -1,5 +1,9 @@
 import type { Request, Response } from "@playwright/test";
 import {
+	ATTR_BROWSER_CONTEXT_ID,
+	ATTR_BROWSER_PAGE_ID,
+} from "../shared/step-attribution";
+import {
 	BROWSER_SERVICE_NAME,
 	type FixtureSpan,
 	type TestTraceContext,
@@ -313,6 +317,13 @@ export async function fixtureCaptureRequestResponse({
 		"http.resource.type": resourceType,
 		"browser.request.route_association": requestTraceContext.routeAssociation,
 	};
+
+	if (requestTraceContext.pageId) {
+		attributes[ATTR_BROWSER_PAGE_ID] = requestTraceContext.pageId;
+	}
+	if (requestTraceContext.contextId) {
+		attributes[ATTR_BROWSER_CONTEXT_ID] = requestTraceContext.contextId;
+	}
 
 	// Add query string if present (without the leading '?')
 	if (parsedUrl.search) {

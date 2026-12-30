@@ -67,6 +67,8 @@ export interface NetworkRequestTraceContext {
 	spanId: string;
 	parentSpanId: string;
 	routeAssociation: "active-route" | "active-page" | "root";
+	pageId?: string;
+	contextId?: string;
 }
 
 export interface TestTraceContext extends PlaywrightOtelTraceContextAttachment {

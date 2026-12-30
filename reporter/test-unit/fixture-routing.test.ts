@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BrowserContextCapture } from "../src/fixture/browser-context-capture";
 import type { BrowserPageTracker } from "../src/fixture/browser-page-tracker";
 import { createPlaywrightOtelTest } from "../src/fixture/playwright-opentelemetry-fixture";
+import type { StepAttributionCapture } from "../src/fixture/step-attribution-capture";
 import type { TestTraceContext } from "../src/fixture/trace-context";
 import type { PlaywrightOpentelemetryConfig } from "../src/shared/config";
 
@@ -20,6 +21,7 @@ type BrowserContextCaptureFixture = (
 type ContextFixture = (
 	options: {
 		context: BrowserContext;
+		stepAttributionCapture: StepAttributionCapture;
 		browserContextCapture: BrowserContextCapture;
 		screencastCapture: undefined;
 	},
@@ -60,11 +62,15 @@ describe("browser context routing", () => {
 				}
 			});
 
+			const stepAttributionCapture = {
+				setDefaultContext: vi.fn(),
+			} as unknown as StepAttributionCapture;
+
 			await browserContextCaptureFixture(
 				{
 					playwrightOpentelemetry: { propagateTraceHeaders },
 					testTraceContext: {} as TestTraceContext,
-					browserPageTracker: {} as BrowserPageTracker,
+					browserPageTracker: createMockBrowserPageTracker(),
 					_playwrightOpentelemetryNewContexts: newContexts,
 					_playwrightOpentelemetryLiveContexts: new Set(),
 				},
@@ -72,6 +78,7 @@ describe("browser context routing", () => {
 					await contextFixture(
 						{
 							context: context as unknown as BrowserContext,
+							stepAttributionCapture,
 							browserContextCapture,
 							screencastCapture: undefined,
 						},
@@ -106,11 +113,15 @@ describe("browser context routing", () => {
 		const newContexts = new Set<(context: BrowserContext) => void>();
 		let contextYielded = false;
 
+		const stepAttributionCapture = {
+			setDefaultContext: vi.fn(),
+		} as unknown as StepAttributionCapture;
+
 		await browserContextCaptureFixture(
 			{
 				playwrightOpentelemetry: { propagateTraceHeaders: true },
 				testTraceContext: {} as TestTraceContext,
-				browserPageTracker: {} as BrowserPageTracker,
+				browserPageTracker: createMockBrowserPageTracker(),
 				_playwrightOpentelemetryNewContexts: newContexts,
 				_playwrightOpentelemetryLiveContexts: new Set(),
 			},
@@ -124,6 +135,7 @@ describe("browser context routing", () => {
 				const fixtureRun = contextFixture(
 					{
 						context: context as unknown as BrowserContext,
+						stepAttributionCapture,
 						browserContextCapture,
 						screencastCapture: undefined,
 					},
@@ -162,7 +174,7 @@ describe("browser context routing", () => {
 			{
 				playwrightOpentelemetry: { propagateTraceHeaders: true },
 				testTraceContext: {} as TestTraceContext,
-				browserPageTracker: {} as BrowserPageTracker,
+				browserPageTracker: createMockBrowserPageTracker(),
 				_playwrightOpentelemetryNewContexts: new Set(),
 				_playwrightOpentelemetryLiveContexts: liveContexts,
 			},
@@ -188,6 +200,12 @@ describe("browser context routing", () => {
 		);
 	});
 });
+
+function createMockBrowserPageTracker(): BrowserPageTracker {
+	return {
+		contextIdFor: vi.fn(() => "ctx-0"),
+	} as unknown as BrowserPageTracker;
+}
 
 function getFixtures(): {
 	browserContextCaptureFixture: BrowserContextCaptureFixture;
