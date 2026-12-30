@@ -45,6 +45,7 @@ export default defineConfig<PlaywrightOpentelemetryUseOptions>({
 		["./test-e2e/request-step-location-reporter.ts"],
 		["./test-e2e/action-highlights-reporter.ts"],
 		["./test-e2e/step-fields-reporter.ts"],
+		["./test-e2e/test-fetch-attribution-reporter.ts"],
 		...(browserPageSpansTraceIdFile ||
 		browserPageSpansTraceZipPathFile ||
 		errorSpansTraceIdFile ||

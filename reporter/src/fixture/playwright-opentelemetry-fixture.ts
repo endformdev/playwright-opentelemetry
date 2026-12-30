@@ -23,7 +23,10 @@ import {
 } from "./reporter-config";
 import { ScreencastCapture } from "./screencast-capture";
 import { handOffScreenshots, shouldCaptureScreenshots } from "./screenshots";
-import { runWithTestFetchCapture } from "./test-fetch-capture";
+import {
+	handOffTestFetches,
+	runWithTestFetchCapture,
+} from "./test-fetch-capture";
 import {
 	createTestTraceContext,
 	flushFixtureSpans,
@@ -174,6 +177,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				try {
 					await runWithTestFetchCapture(traceContext, () => use(traceContext), {
 						propagateTraceHeaders: config.propagateTraceHeaders,
+						rootDir: testInfo.config.rootDir,
 					});
 				} finally {
 					requests = apiRequests.stop();
@@ -184,6 +188,10 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					testInfo,
 				});
 				await handOffApiRequests(requests, config, { trace, testInfo });
+				await handOffTestFetches(traceContext.testFetches ?? [], config, {
+					trace,
+					testInfo,
+				});
 			},
 			{ auto: true },
 		],

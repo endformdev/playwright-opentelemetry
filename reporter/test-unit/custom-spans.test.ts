@@ -278,9 +278,11 @@ describe("custom spans and fetch capture scoping", () => {
 		const leakedSpan = secondTrace.spans.find(
 			(s) => s.name === "Span from leaked context",
 		)!;
-		const leakedFetch = secondTrace.spans.find((s) => s.name === "HTTP GET")!;
+		const leakedFetch = secondTrace.testFetches?.find(
+			(f) => f.url === "https://api.example.com/leaked",
+		)!;
 		expect(leakedSpan.parentSpanId).toBe(secondTrace.rootSpanId);
-		expect(leakedFetch.parentSpanId).toBe(secondTrace.rootSpanId);
+		expect(leakedFetch.parentSpanId).toBeUndefined();
 	});
 
 	it("parents captured fetch calls under the enclosing custom span", async () => {
@@ -297,11 +299,15 @@ describe("custom spans and fetch capture scoping", () => {
 		});
 
 		const checkout = traceContext.spans.find((s) => s.name === "Checkout")!;
-		const cartFetch = traceContext.spans.find((s) => s.name === "HTTP POST")!;
-		const outsideFetch = traceContext.spans.find((s) => s.name === "HTTP GET")!;
+		const cartFetch = traceContext.testFetches?.find(
+			(f) => f.method === "POST",
+		)!;
+		const outsideFetch = traceContext.testFetches?.find(
+			(f) => f.method === "GET",
+		)!;
 
 		expect(cartFetch.parentSpanId).toBe(checkout.spanId);
-		expect(outsideFetch.parentSpanId).toBe(traceContext.rootSpanId);
+		expect(outsideFetch.parentSpanId).toBeUndefined();
 	});
 
 	it("suppresses fetch capture and traceparent headers inside captureFetch: false and withoutFetchCapture", async () => {
@@ -344,17 +350,15 @@ describe("custom spans and fetch capture scoping", () => {
 			{ propagateTraceHeaders: true },
 		);
 
-		const httpSpans = traceContext.spans.filter((s) =>
-			s.name.startsWith("HTTP "),
-		);
-		expect(httpSpans.map((s) => s.attributes["url.full"])).toEqual([
+		const capturedFetches = traceContext.testFetches ?? [];
+		expect(capturedFetches.map((f) => f.url)).toEqual([
 			"https://app.example/health",
 			"https://app.example/api/bookings",
 		]);
 
 		const reEnabled = traceContext.spans.find((s) => s.name === "Re-enabled")!;
-		expect(httpSpans[0].parentSpanId).toBe(reEnabled.spanId);
-		expect(httpSpans[1].parentSpanId).toBe(traceContext.rootSpanId);
+		expect(capturedFetches[0].parentSpanId).toBe(reEnabled.spanId);
+		expect(capturedFetches[1].parentSpanId).toBeUndefined();
 
 		// Suppressed calls did not receive traceparent headers
 		const callsByUrl = new Map(

@@ -49,6 +49,18 @@ test("renders test worker fetch fixture spans from the reporter API flow", async
 		"playwright.test root span",
 		(span) => span.name === "playwright.test",
 	);
+	const fixtureStepSpan = requiredSpan(
+		spans,
+		"fetchedInFixture setup step span",
+		(span) => {
+			const attrs = attributes(span);
+			return (
+				span.name === "playwright.test.step" &&
+				attrs["test.step.title"] === 'Fixture "fetchedInFixture"' &&
+				attrs["playwright.test.phase"] === "before"
+			);
+		},
+	);
 	const fetchSpan = requiredSpan(spans, "test worker fetch span", (span) => {
 		const attrs = attributes(span);
 		return (
@@ -59,8 +71,9 @@ test("renders test worker fetch fixture spans from the reporter API flow", async
 		);
 	});
 
+	expect(testSpan.spanId).toBeTruthy();
 	expect(fetchSpan.kind).toBe(3);
-	expect(fetchSpan.parentSpanId).toBe(testSpan.spanId);
+	expect(fetchSpan.parentSpanId).toBe(fixtureStepSpan.spanId);
 	expect(fetchSpan.status).toEqual({ code: 0 });
 	expect(attributes(fetchSpan)).toEqual(
 		expect.objectContaining({
@@ -69,6 +82,8 @@ test("renders test worker fetch fixture spans from the reporter API flow", async
 			"server.address": "127.0.0.1",
 			"url.path": "/fixture-fetch",
 			"url.query": "source=test-worker",
+			"playwright.test.phase": "before",
+			"code.file.path": "test-worker-fetch-spans.spec.ts",
 		}),
 	);
 

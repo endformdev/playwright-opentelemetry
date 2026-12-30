@@ -83,16 +83,16 @@ test("records custom spans and scopes fetch capture inside a Playwright worker",
 		const checkoutSpan = testTraceContext.spans.find(
 			(s) => s.name === "Checkout",
 		)!;
-		const sutSpan = testTraceContext.spans.find(
-			(s) => s.attributes["url.path"] === "/sut",
+		const sutFetch = testTraceContext.testFetches?.find((f) =>
+			f.url.endsWith("/sut"),
 		)!;
-		expect(sutSpan.parentSpanId).toBe(checkoutSpan.spanId);
+		expect(sutFetch.parentSpanId).toBe(checkoutSpan.spanId);
 
-		// Suppressed fetch calls produced no HTTP spans and no traceparent headers.
+		// Suppressed fetch calls produced no captured fetches and no traceparent headers.
 		expect(
-			testTraceContext.spans.filter((s) =>
-				["/llm", "/suppressed", "/runtime-suppressed"].includes(
-					String(s.attributes["url.path"]),
+			(testTraceContext.testFetches ?? []).filter((f) =>
+				["/llm", "/suppressed", "/runtime-suppressed"].some((suffix) =>
+					f.url.endsWith(suffix),
 				),
 			),
 		).toEqual([]);
@@ -100,7 +100,7 @@ test("records custom spans and scopes fetch capture inside a Playwright worker",
 		expect(receivedTraceparents.get("/suppressed")).toBeUndefined();
 		expect(receivedTraceparents.get("/runtime-suppressed")).toBeUndefined();
 		expect(receivedTraceparents.get("/sut")).toMatch(
-			new RegExp(`^00-${testTraceContext.traceId}-${sutSpan.spanId}-01$`),
+			new RegExp(`^00-${testTraceContext.traceId}-${sutFetch.spanId}-01$`),
 		);
 	} finally {
 		await new Promise<void>((resolve, reject) => {

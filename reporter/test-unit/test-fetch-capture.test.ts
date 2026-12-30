@@ -1,12 +1,29 @@
+import { existsSync } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	handOffTestFetches,
+	parseCallSiteFromStack,
 	resetTestFetchCaptureForTest,
 	runWithTestFetchCapture,
 } from "../src/fixture/test-fetch-capture";
 import type { TestTraceContext } from "../src/fixture/trace-context";
+import { resolvePlaywrightOpentelemetryConfig } from "../src/shared/config";
+import {
+	fixtureHandoffDir,
+	TEST_FETCHES_HANDOFF_FILE,
+} from "../src/shared/fixture-handoff";
 import { generateSpanId, generateTraceId } from "../src/shared/otel";
+import {
+	type CapturedTestFetch,
+	TEST_FETCHES_ATTACHMENT_NAME,
+} from "../src/shared/test-fetches";
+import { temporaryOutputDir } from "./reporter-harness";
 
 const nativeFetch = globalThis.fetch;
+const ROOT_DIR = path.dirname(import.meta.dirname);
+const THIS_FILE = "test-unit/test-fetch-capture.test.ts";
 
 describe("test worker fetch capture", () => {
 	afterEach(() => {
@@ -15,21 +32,30 @@ describe("test worker fetch capture", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("captures fetch calls as HTTP client spans under the test root", async () => {
+	it("captures fetch calls with response metadata and call-site location", async () => {
 		const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
 			new Response("{}", {
 				status: 201,
 				headers: {
 					"cache-control": "public, max-age=31536000, immutable",
 					"content-type": "application/json",
+					"set-cookie": "session=secret",
 				},
 			}),
 		);
 		globalThis.fetch = fetchMock;
 		const traceContext = createTraceContext();
 
-		const response = await runWithTestFetchCapture(traceContext, () =>
-			fetch("https://api.example.com:8443/users?q=1", { method: "POST" }),
+		const response = await runWithTestFetchCapture(
+			traceContext,
+			async () => {
+				const first = await fetch("https://api.example.com:8443/users?q=1", {
+					method: "POST",
+				});
+				await fetch("https://api.example.com:8443/users/2");
+				return first;
+			},
+			{ rootDir: ROOT_DIR },
 		);
 
 		expect(response.status).toBe(201);
@@ -37,32 +63,36 @@ describe("test worker fetch capture", () => {
 			"https://api.example.com:8443/users?q=1",
 			{ method: "POST" },
 		);
-		expect(traceContext.spans).toEqual([
-			expect.objectContaining({
-				traceId: traceContext.traceId,
-				parentSpanId: traceContext.rootSpanId,
-				name: "HTTP POST",
-				kind: 3,
-				status: { code: 0 },
-				attributes: expect.objectContaining({
-					"http.request.method": "POST",
-					"http.resource.type": "fetch",
-					"url.full": "https://api.example.com:8443/users?q=1",
-					"url.path": "/users",
-					"url.query": "q=1",
-					"server.address": "api.example.com",
-					"server.port": 8443,
-					"http.response.status_code": 201,
-					"http.response.header.cache-control": [
-						"public, max-age=31536000, immutable",
-					],
-					"http.response.header.content-type": ["application/json"],
-				}),
-			}),
-		]);
+		// Fetch calls are handed off to the reporter rather than pushed into fixture spans.
+		expect(traceContext.spans).toEqual([]);
+		expect(traceContext.testFetches).toHaveLength(2);
+		const [first, second] = traceContext.testFetches!;
+		expect(first).toEqual({
+			spanId: expect.stringMatching(/^[0-9a-f]{16}$/),
+			method: "POST",
+			url: "https://api.example.com:8443/users?q=1",
+			startTime: expect.any(String),
+			endTime: expect.any(String),
+			statusCode: 201,
+			responseHeaders: {
+				"cache-control": "public, max-age=31536000, immutable",
+				"content-type": "application/json",
+			},
+			location: {
+				file: THIS_FILE,
+				line: expect.any(Number),
+				column: expect.any(Number),
+			},
+		});
+		expect(first).not.toHaveProperty("parentSpanId");
+		expect(second.location).toEqual({
+			file: THIS_FILE,
+			line: first.location!.line + 3,
+			column: expect.any(Number),
+		});
 	});
 
-	it("marks 4xx and 5xx responses as error spans", async () => {
+	it("records 4xx and 5xx responses", async () => {
 		globalThis.fetch = vi
 			.fn<typeof fetch>()
 			.mockResolvedValue(new Response("nope", { status: 503 }));
@@ -72,19 +102,16 @@ describe("test worker fetch capture", () => {
 			fetch(new Request("https://api.example.com/fail")),
 		);
 
-		expect(traceContext.spans[0]).toEqual(
+		expect(traceContext.testFetches?.[0]).toEqual(
 			expect.objectContaining({
-				name: "HTTP GET",
-				status: { code: 2, message: undefined },
-				attributes: expect.objectContaining({
-					"http.response.status_code": 503,
-					"error.type": "503",
-				}),
+				method: "GET",
+				url: "https://api.example.com/fail",
+				statusCode: 503,
 			}),
 		);
 	});
 
-	it("marks rejected fetch calls as error spans and rethrows", async () => {
+	it("records rejected fetch calls with error details and rethrows", async () => {
 		const error = new TypeError("fetch failed");
 		globalThis.fetch = vi.fn<typeof fetch>().mockRejectedValue(error);
 		const traceContext = createTraceContext();
@@ -95,13 +122,42 @@ describe("test worker fetch capture", () => {
 			),
 		).rejects.toThrow(error);
 
-		expect(traceContext.spans[0]).toEqual(
+		expect(traceContext.testFetches?.[0]).toEqual(
 			expect.objectContaining({
-				name: "HTTP GET",
-				status: { code: 2, message: "fetch failed" },
-				attributes: expect.objectContaining({
-					"error.type": "TypeError",
-				}),
+				method: "GET",
+				url: "https://api.example.com/network-error",
+				errorType: "TypeError",
+				errorMessage: "fetch failed",
+				endTime: expect.any(String),
+			}),
+		);
+		expect(traceContext.testFetches?.[0]).not.toHaveProperty("statusCode");
+	});
+
+	it("records an in-flight fetch before it settles", async () => {
+		let resolveFetch!: (response: Response) => void;
+		globalThis.fetch = vi.fn<typeof fetch>().mockReturnValue(
+			new Promise<Response>((resolve) => {
+				resolveFetch = resolve;
+			}),
+		);
+		const traceContext = createTraceContext();
+		let pending!: Promise<Response>;
+
+		await runWithTestFetchCapture(traceContext, async () => {
+			pending = fetch("https://api.example.com/slow");
+		});
+
+		expect(traceContext.testFetches).toHaveLength(1);
+		expect(traceContext.testFetches?.[0]).not.toHaveProperty("endTime");
+		expect(traceContext.testFetches?.[0]).not.toHaveProperty("statusCode");
+
+		resolveFetch(new Response("ok", { status: 200 }));
+		await pending;
+		expect(traceContext.testFetches?.[0]).toEqual(
+			expect.objectContaining({
+				statusCode: 200,
+				endTime: expect.any(String),
 			}),
 		);
 	});
@@ -137,8 +193,8 @@ describe("test worker fetch capture", () => {
 			{ propagateTraceHeaders: true },
 		);
 
-		const traceparents = traceContext.spans.map(
-			(span) => `00-${traceContext.traceId}-${span.spanId}-01`,
+		const traceparents = (traceContext.testFetches ?? []).map(
+			(captured) => `00-${traceContext.traceId}-${captured.spanId}-01`,
 		);
 		const sent = fetchMock.mock.calls.map(([, init]) => init);
 		expect(sent[0]).toEqual({
@@ -181,7 +237,181 @@ describe("test worker fetch capture", () => {
 			"https://api.example.com/outside",
 			undefined,
 		);
-		expect(traceContext.spans).toEqual([]);
+		expect(traceContext.testFetches ?? []).toEqual([]);
+	});
+});
+
+describe("parseCallSiteFromStack", () => {
+	it("skips Node, Playwright, and playwright-opentelemetry frames", () => {
+		const stack = [
+			"Error",
+			"    at patchedFetch (node:internal/fetch:10:5)",
+			"    at Object.wrapper (/repo/node_modules/playwright-opentelemetry/dist/fixture.mjs:42:10)",
+			"    at /repo/node_modules/@playwright/test/lib/worker.js:100:12",
+			"    at /repo/node_modules/playwright-core/lib/client.js:55:8",
+			"    at /repo/node_modules/playwright/lib/worker/fixtureRunner.js:90:4",
+			"    at async /repo/tests/fixtures/auth.ts:18:22",
+			"    at async /repo/tests/checkout.spec.ts:44:5",
+		].join("\n");
+
+		expect(parseCallSiteFromStack(stack, "/repo/tests")).toEqual({
+			file: "fixtures/auth.ts",
+			line: 18,
+			column: 22,
+		});
+	});
+
+	it("parses file:// URLs and async anonymous frames", () => {
+		const stack = [
+			"Error",
+			"    at async file:///repo/tests/seed.spec.ts:31:14",
+		].join("\n");
+
+		expect(parseCallSiteFromStack(stack, "/repo/tests")).toEqual({
+			file: "seed.spec.ts",
+			line: 31,
+			column: 14,
+		});
+	});
+
+	it("normalizes Windows paths to forward slashes relative to rootDir", () => {
+		const stack = [
+			"Error",
+			"    at Object.seed (C:\\work\\project\\tests\\helpers\\seed.ts:12:9)",
+		].join("\n");
+
+		expect(parseCallSiteFromStack(stack, "C:\\work\\project\\tests")).toEqual({
+			file: "helpers/seed.ts",
+			line: 12,
+			column: 9,
+		});
+	});
+
+	it("ignores malformed file:// frames and returns undefined when no user frame matches", () => {
+		const stack = [
+			"Error",
+			"    at eval (<anonymous>)",
+			"    at async file://%ZZ/invalid.ts:1:1",
+			"    at node:internal/modules/run_main:10:1",
+		].join("\n");
+
+		expect(parseCallSiteFromStack(stack, "/repo/tests")).toBeUndefined();
+	});
+});
+
+describe("test fetch handoff", () => {
+	const fetches: CapturedTestFetch[] = [
+		{
+			spanId: "00f067aa0ba902b7",
+			method: "GET",
+			url: "https://api.example.com/data",
+			startTime: "2026-11-23T10:00:00.000Z",
+			endTime: "2026-11-23T10:00:00.050Z",
+			statusCode: 200,
+		},
+	];
+
+	function createTestInfo(status: "passed" | "failed" = "passed") {
+		const outputDir = temporaryOutputDir();
+		return {
+			outputDir,
+			testInfo: {
+				testId: "file-0-test-0",
+				retry: 0,
+				project: { outputDir },
+				expectedStatus: "passed" as const,
+				status,
+				attach: vi.fn(),
+			},
+		};
+	}
+
+	function handoffFile(outputDir: string): string {
+		return path.join(
+			fixtureHandoffDir(outputDir, "file-0-test-0", 0),
+			TEST_FETCHES_HANDOFF_FILE,
+		);
+	}
+
+	it("writes test fetches to the attempt handoff directory", async () => {
+		const { outputDir, testInfo } = createTestInfo();
+
+		await handOffTestFetches(
+			fetches,
+			resolvePlaywrightOpentelemetryConfig({ storeTraceZip: true }),
+			{ trace: "on", testInfo: testInfo as never },
+		);
+
+		expect(
+			JSON.parse(await fs.readFile(handoffFile(outputDir), "utf-8")),
+		).toEqual({ fetches });
+		expect(testInfo.attach).not.toHaveBeenCalled();
+	});
+
+	it("attaches test fetches with attachFixtureData", async () => {
+		const { outputDir, testInfo } = createTestInfo();
+
+		await handOffTestFetches(
+			fetches,
+			resolvePlaywrightOpentelemetryConfig({
+				storeTraceZip: true,
+				attachFixtureData: true,
+			}),
+			{ trace: "on", testInfo: testInfo as never },
+		);
+
+		expect(testInfo.attach).toHaveBeenCalledWith(TEST_FETCHES_ATTACHMENT_NAME, {
+			body: JSON.stringify({ fetches }),
+			contentType: "application/json",
+		});
+		expect(existsSync(handoffFile(outputDir))).toBe(false);
+	});
+
+	it("skips handoff when a test is not retained or made no fetch calls", async () => {
+		const config = resolvePlaywrightOpentelemetryConfig({
+			storeTraceZip: true,
+			attachFixtureData: true,
+		});
+		const passed = createTestInfo("passed");
+		await handOffTestFetches(fetches, config, {
+			trace: "retain-on-failure",
+			testInfo: passed.testInfo as never,
+		});
+		const withoutFetches = createTestInfo();
+		await handOffTestFetches([], config, {
+			trace: "on",
+			testInfo: withoutFetches.testInfo as never,
+		});
+
+		expect(passed.testInfo.attach).not.toHaveBeenCalled();
+		expect(withoutFetches.testInfo.attach).not.toHaveBeenCalled();
+
+		const failed = createTestInfo("failed");
+		await handOffTestFetches(fetches, config, {
+			trace: "retain-on-failure",
+			testInfo: failed.testInfo as never,
+		});
+		expect(failed.testInfo.attach).toHaveBeenCalled();
+	});
+
+	it("warns instead of failing the test when fetch handoff cannot be stored", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const { testInfo } = createTestInfo();
+		testInfo.attach.mockRejectedValue(new Error("disk full"));
+
+		await handOffTestFetches(
+			fetches,
+			resolvePlaywrightOpentelemetryConfig({
+				storeTraceZip: true,
+				attachFixtureData: true,
+			}),
+			{ trace: "on", testInfo: testInfo as never },
+		);
+
+		expect(warn).toHaveBeenCalledWith(
+			"Failed to store test fetch spans: disk full",
+		);
+		warn.mockRestore();
 	});
 });
 
@@ -191,6 +421,7 @@ function createTraceContext(): TestTraceContext {
 		rootSpanId: generateSpanId(),
 		spans: [],
 		requestContexts: new WeakMap(),
+		testFetches: [],
 		addSpan(span) {
 			this.spans.push(span);
 		},
