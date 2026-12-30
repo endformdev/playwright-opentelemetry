@@ -167,7 +167,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 		],
 		testTraceContext: [
 			async (
-				{ playwrightOpentelemetry, trace, storageState },
+				{ playwrightOpentelemetry, trace, storageState, contextOptions },
 				use,
 				testInfo,
 			) => {
@@ -175,8 +175,12 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					playwrightOpentelemetry,
 				);
 				const traceContext = await createTestTraceContext(testInfo, config);
+				const effectiveStorageState =
+					storageState !== undefined
+						? storageState
+						: contextOptions?.storageState;
 				const defaultStorageState = sanitizeStorageState(
-					storageState,
+					effectiveStorageState,
 					testInfo.config.rootDir,
 				);
 				const apiRequests = startApiRequestRecording({
