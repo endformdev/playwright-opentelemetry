@@ -7,6 +7,10 @@ import {
 	type PlaywrightOpentelemetryUseOptions,
 } from "../shared/config";
 import {
+	type CapturedBrowserContextStorageState,
+	sanitizeStorageState,
+} from "../shared/storage-state";
+import {
 	BrowserContextCapture,
 	PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS,
 } from "./browser-context-capture";
@@ -23,6 +27,12 @@ import {
 } from "./reporter-config";
 import { ScreencastCapture } from "./screencast-capture";
 import { handOffScreenshots, shouldCaptureScreenshots } from "./screenshots";
+import {
+	captureBrowserContextStorageState,
+	clearPendingBeforeTestContexts,
+	handOffStorageState,
+	startStorageStateRecording,
+} from "./storage-state-capture";
 import { runWithTestFetchCapture } from "./test-fetch-capture";
 import {
 	createTestTraceContext,
@@ -112,6 +122,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					_playwrightOpentelemetryLiveContexts,
 				},
 				use,
+				workerInfo,
 			) => {
 				const trackLiveContext = (context: BrowserContext) => {
 					if (_playwrightOpentelemetryLiveContexts.has(context)) {
@@ -134,8 +145,10 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					}
 				};
 				browser.on("context", onContext);
+				captureBrowserContextStorageState(browser, workerInfo.config.rootDir);
 				await use(browser);
 				browser.off("context", onContext);
+				clearPendingBeforeTestContexts();
 				_playwrightOpentelemetryLiveContexts.clear();
 			},
 			{ scope: "worker" },
@@ -153,16 +166,32 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			{ auto: true },
 		],
 		testTraceContext: [
-			async ({ playwrightOpentelemetry, trace }, use, testInfo) => {
+			async (
+				{ playwrightOpentelemetry, trace, storageState, contextOptions },
+				use,
+				testInfo,
+			) => {
 				const config = resolvePlaywrightOpentelemetryConfig(
 					playwrightOpentelemetry,
 				);
 				const traceContext = await createTestTraceContext(testInfo, config);
+				const effectiveStorageState =
+					storageState !== undefined
+						? storageState
+						: contextOptions?.storageState;
+				const defaultStorageState = sanitizeStorageState(
+					effectiveStorageState,
+					testInfo.config.rootDir,
+				);
 				const apiRequests = startApiRequestRecording({
 					rootDir: testInfo.config.rootDir,
 					traceId: config.propagateTraceHeaders
 						? traceContext.traceId
 						: undefined,
+				});
+				const storageStateRecording = startStorageStateRecording({
+					rootDir: testInfo.config.rootDir,
+					defaultStorageState,
 				});
 				// Downstream services batch their exports, so their spans reach the
 				// Trace API well after this marker. Don't make the test wait for it.
@@ -171,12 +200,14 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					testInfo,
 				});
 				let requests: CapturedApiRequest[];
+				let capturedContexts: CapturedBrowserContextStorageState[];
 				try {
 					await runWithTestFetchCapture(traceContext, () => use(traceContext), {
 						propagateTraceHeaders: config.propagateTraceHeaders,
 					});
 				} finally {
 					requests = apiRequests.stop();
+					capturedContexts = storageStateRecording.stop();
 				}
 				await registration;
 				await flushFixtureSpans(traceContext, config, {
@@ -184,6 +215,14 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 					testInfo,
 				});
 				await handOffApiRequests(requests, config, { trace, testInfo });
+				await handOffStorageState(
+					{
+						...(defaultStorageState !== undefined && { defaultStorageState }),
+						contexts: capturedContexts,
+					},
+					config,
+					{ trace, testInfo },
+				);
 			},
 			{ auto: true },
 		],

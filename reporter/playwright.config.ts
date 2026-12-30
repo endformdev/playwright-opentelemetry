@@ -45,6 +45,7 @@ export default defineConfig<PlaywrightOpentelemetryUseOptions>({
 		["./test-e2e/request-step-location-reporter.ts"],
 		["./test-e2e/action-highlights-reporter.ts"],
 		["./test-e2e/step-fields-reporter.ts"],
+		["./test-e2e/storage-state-reporter.ts"],
 		...(browserPageSpansTraceIdFile ||
 		browserPageSpansTraceZipPathFile ||
 		errorSpansTraceIdFile ||
@@ -84,7 +85,16 @@ export default defineConfig<PlaywrightOpentelemetryUseOptions>({
 	projects: [
 		{
 			name: "chromium",
+			testIgnore: /storage-state-project\.spec\.ts/,
 			use: { ...devices["Desktop Chrome"] },
+		},
+		{
+			name: "chromium-authenticated",
+			testMatch: /storage-state-project\.spec\.ts/,
+			use: {
+				...devices["Desktop Chrome"],
+				storageState: "./test-e2e/fixtures/project-auth.json",
+			},
 		},
 	],
 

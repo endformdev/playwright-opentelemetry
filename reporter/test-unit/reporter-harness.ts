@@ -31,6 +31,7 @@ import { onTestFinished } from "vitest";
 
 export interface TestHarnessOptions {
 	playwrightOpentelemetry?: Partial<PlaywrightOpentelemetryConfig>;
+	projectUse?: Record<string, unknown>;
 	config?: ConfigDefinition;
 	test: TestDefinition;
 	result?: ResultDefinition;
@@ -186,6 +187,7 @@ export {
  */
 export async function runReporterTest({
 	playwrightOpentelemetry,
+	projectUse,
 	config,
 	test,
 	result,
@@ -211,6 +213,7 @@ export async function runReporterTest({
 		test,
 		outputDir,
 		mergedPlaywrightOpentelemetry,
+		projectUse,
 	);
 	const testResult = buildTestResult(result, DEFAULT_START_TIME);
 	const traceContext = createHarnessTraceContext();
@@ -368,6 +371,7 @@ export function buildTestCase(
 	def: TestDefinition,
 	outputDir: string = DEFAULT_OUTPUT_DIR,
 	playwrightOpentelemetry: PlaywrightOpentelemetryConfig = DEFAULT_PLAYWRIGHT_OPENTELEMETRY_CONFIG,
+	projectUse?: Record<string, unknown>,
 ): TestCase {
 	const titlePath = def.titlePath ?? [
 		"",
@@ -384,6 +388,7 @@ export function buildTestCase(
 		project: () => ({
 			outputDir,
 			use: {
+				...projectUse,
 				playwrightOpentelemetry,
 			},
 		}),

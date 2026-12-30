@@ -47,8 +47,16 @@ import {
 	fixtureHandoffDir,
 	fixtureHandoffRoot,
 	SCREENSHOTS_HANDOFF_FILE,
+	STORAGE_STATE_HANDOFF_FILE,
 	TRACE_CONTEXT_HANDOFF_FILE,
 } from "../shared/fixture-handoff";
+import {
+	parseStorageStateHandoff,
+	type SanitizedStorageState,
+	STORAGE_STATE_ATTACHMENT_NAME,
+	storageStateAttributes,
+	type StorageStateHandoff,
+} from "../shared/storage-state";
 import { supportsScreencastScreenshots } from "../shared/screencast-screenshots";
 import {
 	createScreenshotsZip,
@@ -80,6 +88,7 @@ import {
 	apiRequestStepCall,
 	isApiRequestWrapperFile,
 } from "./api-request-matcher";
+import { contextStepKind, StorageStateMatcher } from "./storage-state-matcher";
 import { extractScreenshotsFromPlaywrightTrace } from "./legacy/trace-zip-screenshots";
 import { sendSpans } from "./sender";
 import { createTraceZipBlob, writeTraceZip } from "./trace-zip-builder";
@@ -123,6 +132,14 @@ type PreparedTraceArtifactResult = { traceZipBlob?: Blob } | { error: unknown };
 
 type PreparedTraceArtifact = {
 	traceZipBlob?: Blob;
+};
+
+type StepProcessingContext = {
+	traceId: string;
+	stepSpans: Span[];
+	apiRequests: ApiRequestMatcher;
+	storageStates: StorageStateMatcher;
+	defaultStorageState: SanitizedStorageState | undefined;
 };
 
 export class PlaywrightOpentelemetryReporter implements Reporter {
@@ -236,6 +253,17 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			attributes[ATTR_CODE_COLUMN_NUMBER] = column;
 		}
 
+		// Only emit storageState signals handed off by the fixture: the reporter
+		// cannot see test-level `test.use({ storageState })` overrides on its own,
+		// so falling back to `project.use.storageState` would mislabel tests that
+		// opted out or overrode the project default.
+		const storageStateHandoff = parseStorageState(
+			fixtureData.storageState,
+			testId,
+		);
+		const defaultStorageState = storageStateHandoff?.defaultStorageState;
+		Object.assign(attributes, storageStateAttributes(defaultStorageState));
+
 		// Process test steps recursively first to collect all child spans.
 		// Every step in the finished tree is its own step: identical steps that
 		// start in the same millisecond, like back-to-back assertions, are not
@@ -245,15 +273,19 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			parseApiRequests(fixtureData.apiRequests, testId),
 			this.rootDir,
 		);
+		const storageStates = new StorageStateMatcher(
+			storageStateHandoff?.contexts ?? [],
+			this.rootDir,
+		);
+		const stepContext: StepProcessingContext = {
+			traceId,
+			stepSpans,
+			apiRequests,
+			storageStates,
+			defaultStorageState,
+		};
 		for (const step of result.steps ?? []) {
-			this.processTestStep(
-				step,
-				testSpanId,
-				traceId,
-				[],
-				stepSpans,
-				apiRequests,
-			);
+			this.processTestStep(step, testSpanId, [], stepContext);
 		}
 		// Calls no step reported still happened: keep them, under the test.
 		for (const request of apiRequests.unmatched()) {
@@ -420,6 +452,7 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			traceContext: attachment(TRACE_CONTEXT_ATTACHMENT_NAME)?.body,
 			fixtureSpans: attachment(FIXTURE_SPANS_ATTACHMENT_NAME)?.body,
 			apiRequests: attachment(API_REQUESTS_ATTACHMENT_NAME)?.body,
+			storageState: attachment(STORAGE_STATE_ATTACHMENT_NAME)?.body,
 			screenshotsZip: screenshotsAttachmentPath
 				? readFixtureFile(screenshotsAttachmentPath, { required: true })
 				: undefined,
@@ -442,6 +475,9 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				apiRequests:
 					attached.apiRequests ??
 					readFixtureFile(path.join(dir, API_REQUESTS_HANDOFF_FILE)),
+				storageState:
+					attached.storageState ??
+					readFixtureFile(path.join(dir, STORAGE_STATE_HANDOFF_FILE)),
 				screenshotsZip:
 					attached.screenshotsZip ??
 					readFixtureFile(path.join(dir, SCREENSHOTS_HANDOFF_FILE)),
@@ -498,11 +534,10 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 	private processTestStep(
 		step: TestStep,
 		parentSpanId: string,
-		traceId: string,
 		parentTitlePath: string[],
-		stepSpans: Span[],
-		apiRequests: ApiRequestMatcher,
+		context: StepProcessingContext,
 		inheritedPhase?: "before" | "after",
+		inheritedInDefaultContextFixture = false,
 	) {
 		// Playwright groups hook and fixture work into these lifecycle steps.
 		// Use the category as well as the title to avoid classifying user steps.
@@ -524,15 +559,18 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 				this.processTestStep(
 					childStep,
 					parentSpanId,
-					traceId,
 					parentTitlePath,
-					stepSpans,
-					apiRequests,
+					context,
 					phase,
+					inheritedInDefaultContextFixture,
 				);
 			}
 			return;
 		}
+
+		const inDefaultContextFixture =
+			inheritedInDefaultContextFixture ||
+			(phase === "before" && isDefaultContextFixtureStep(step));
 
 		// Build the full title path for this step
 		const currentTitlePath = [...parentTitlePath, step.title];
@@ -565,7 +603,11 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 		// request it made. The fixture recorded how that went.
 		const apiRequestCall = apiRequestStepCall(step);
 		const apiRequest = apiRequestCall
-			? apiRequests.take(step, apiRequestCall)
+			? context.apiRequests.take(step, apiRequestCall)
+			: undefined;
+		const stepContextKind = contextStepKind(step);
+		const contextStorageState = stepContextKind
+			? context.storageStates.take(step, stepContextKind)
 			: undefined;
 
 		if (isApiRequestWrapperFile(step.location?.file)) {
@@ -583,13 +625,22 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			attributes[ATTR_CODE_COLUMN_NUMBER] = column;
 		}
 
+		if (stepContextKind) {
+			const resolvedStorageState = contextStorageState
+				? contextStorageState.storageState
+				: stepContextKind === "context" && inDefaultContextFixture
+					? context.defaultStorageState
+					: undefined;
+			Object.assign(attributes, storageStateAttributes(resolvedStorageState));
+		}
+
 		const httpAttributes = apiRequest
 			? capturedApiRequestAttributes(apiRequest)
 			: apiRequestCall && apiRequestStepAttributes(apiRequestCall);
 		Object.assign(attributes, httpAttributes);
 
 		const stepSpan: Span = {
-			traceId,
+			traceId: context.traceId,
 			// The ID the fixture sent in the request's traceparent header, so
 			// the spans of the service that answered are this span's children.
 			spanId: sentSpanId(apiRequest) ?? generateSpanId(),
@@ -608,18 +659,17 @@ export class PlaywrightOpentelemetryReporter implements Reporter {
 			stepSpan.status = errorStatus(step.error.message);
 		}
 
-		stepSpans.push(stepSpan);
+		context.stepSpans.push(stepSpan);
 
 		// Recursively process nested steps
 		for (const childStep of step.steps ?? []) {
 			this.processTestStep(
 				childStep,
 				stepSpan.spanId,
-				traceId,
 				currentTitlePath,
-				stepSpans,
-				apiRequests,
+				context,
 				phase,
+				inDefaultContextFixture,
 			);
 		}
 	}
@@ -801,6 +851,7 @@ type FixtureData = {
 	traceContext?: Buffer;
 	fixtureSpans?: Buffer;
 	apiRequests?: Buffer;
+	storageState?: Buffer;
 	screenshotsZip?: Buffer<ArrayBuffer>;
 };
 
@@ -966,6 +1017,10 @@ function isInternalFixtureStep(step: TestStep): boolean {
 	return isInternalFixtureFile(step.location.file);
 }
 
+function isDefaultContextFixtureStep(step: TestStep): boolean {
+	return step.category === "fixture" && step.title === 'Fixture "context"';
+}
+
 /**
  * Earlier fixtures wrapped `request` in a Proxy, which made the fixture the
  * location of each call's step, and recorded the calls as spans of their own.
@@ -1065,6 +1120,23 @@ function parseApiRequests(
 			`Ignoring invalid ${API_REQUESTS_ATTACHMENT_NAME} for test ${testId}: ${errorMessage(error)}`,
 		);
 		return [];
+	}
+}
+
+function parseStorageState(
+	body: Buffer | undefined,
+	testId: string,
+): StorageStateHandoff | undefined {
+	if (!body) {
+		return undefined;
+	}
+	try {
+		return parseStorageStateHandoff(body.toString("utf-8"));
+	} catch (error) {
+		console.warn(
+			`Ignoring invalid ${STORAGE_STATE_ATTACHMENT_NAME} for test ${testId}: ${errorMessage(error)}`,
+		);
+		return undefined;
 	}
 }
 

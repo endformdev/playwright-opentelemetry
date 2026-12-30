@@ -1,0 +1,25 @@
+{
+	"cookies": [
+		{
+			"name": "override_session",
+			"value": "override-cookie-sentinel",
+			"domain": "override-cookie-domain.internal.test",
+			"path": "/",
+			"expires": -1,
+			"httpOnly": true,
+			"secure": false,
+			"sameSite": "Lax"
+		}
+	],
+	"origins": [
+		{
+			"origin": "http://override.example.test",
+			"localStorage": [
+				{
+					"name": "override_token",
+					"value": "override-ls-sentinel"
+				}
+			]
+		}
+	]
+}

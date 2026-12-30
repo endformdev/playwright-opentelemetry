@@ -1,0 +1,25 @@
+{
+	"cookies": [
+		{
+			"name": "project_session",
+			"value": "project-cookie-sentinel",
+			"domain": "project-cookie-domain.internal.test",
+			"path": "/",
+			"expires": -1,
+			"httpOnly": true,
+			"secure": false,
+			"sameSite": "Lax"
+		}
+	],
+	"origins": [
+		{
+			"origin": "http://project.example.test",
+			"localStorage": [
+				{
+					"name": "project_token",
+					"value": "project-ls-sentinel"
+				}
+			]
+		}
+	]
+}
