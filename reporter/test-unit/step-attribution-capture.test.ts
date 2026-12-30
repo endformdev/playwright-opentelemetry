@@ -606,6 +606,77 @@ describe("StepAttributionCapture", () => {
 		expect(ctx.removeListener).toHaveBeenCalledWith(ctx.listeners[0]);
 		expect(capture.stop()).toEqual({ calls: [] });
 	});
+
+	it("subscribes to context.request server instrumentation to attribute browser-context API requests without pageId", async () => {
+		let now = 3000;
+		const tracker = new BrowserPageTracker(createTraceContext());
+		const capture = new StepAttributionCapture({
+			rootDir: ROOT_DIR,
+			browserPageTracker: tracker,
+			now: () => (now += 10),
+		});
+
+		const requestListeners: Array<{
+			onBeforeCall?: (...args: unknown[]) => Promise<void>;
+		}> = [];
+		const removeRequestListener = vi.fn();
+		const serverRequest = {
+			guid: "request-context@0",
+			instrumentation: {
+				addListener: vi.fn((listener) => requestListeners.push(listener)),
+				removeListener: removeRequestListener,
+			},
+		};
+		const serverContext = {
+			guid: "browser-context@0",
+			instrumentation: {
+				addListener: vi.fn(),
+				removeListener: vi.fn(),
+			},
+		};
+		const request = {
+			_connection: { toImpl: () => serverRequest },
+		};
+		const context = {
+			_guid: "browser-context@0",
+			_connection: { toImpl: () => serverContext },
+			request,
+		} as unknown as BrowserContext;
+
+		capture.addContext(context);
+		expect(requestListeners).toHaveLength(1);
+
+		await requestListeners[0].onBeforeCall!(
+			{
+				metadata: {
+					id: "call@req",
+					type: "APIRequestContext",
+					method: "fetch",
+					location: {
+						file: path.join(ROOT_DIR, "test-e2e/actors.spec.ts"),
+						line: 22,
+						column: 30,
+					},
+				},
+			},
+			{ attribution: { context: serverRequest } },
+		);
+
+		const handoff = capture.stop();
+		expect(handoff).toEqual({
+			calls: [
+				{
+					kind: "call",
+					type: "APIRequestContext",
+					method: "fetch",
+					contextId: "ctx-0",
+					startTime: 3010,
+					location: { file: "test-e2e/actors.spec.ts", line: 22, column: 30 },
+				},
+			],
+		});
+		expect(removeRequestListener).toHaveBeenCalledWith(requestListeners[0]);
+	});
 });
 
 describe("step attribution handoff", () => {

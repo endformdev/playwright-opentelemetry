@@ -1,4 +1,8 @@
-import type { Browser, BrowserContext } from "@playwright/test";
+import type {
+	APIRequestContext,
+	Browser,
+	BrowserContext,
+} from "@playwright/test";
 import type {
 	ActionBox,
 	ActionPoint,
@@ -559,7 +563,7 @@ export class ActionCapture {
  * in-process Playwright can hand over its server objects.
  */
 export function serverInstrumentationOf(
-	context: BrowserContext,
+	context: BrowserContext | APIRequestContext,
 ): { server: ServerInstrumentation; context: unknown } | undefined {
 	const found = serverObjectInstrumentationOf(context);
 	return found ? { server: found.server, context: found.object } : undefined;

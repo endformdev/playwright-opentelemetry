@@ -319,6 +319,28 @@ export class StepAttributionCapture {
 				instrumentation: instrumentation.server,
 				listener,
 			});
+
+			// `context.request` / `page.request` uses its own server
+			// `APIRequestContext` object as `attribution.context`, so subscribe to
+			// it separately to attribute browser-context API requests to `contextId`.
+			const requestContext = safeContextRequest(context);
+			const requestInstrumentation = requestContext
+				? serverInstrumentationOf(requestContext)
+				: undefined;
+			if (
+				requestInstrumentation &&
+				requestInstrumentation.context !== instrumentation.context
+			) {
+				const requestListener = this.createContextListener(contextId);
+				requestInstrumentation.server.addListener(
+					requestListener,
+					requestInstrumentation.context,
+				);
+				this.listeners.push({
+					instrumentation: requestInstrumentation.server,
+					listener: requestListener,
+				});
+			}
 		} catch {
 			// Step attribution is best-effort; never fail or block the test.
 		}
@@ -732,6 +754,16 @@ function callSite(rootDir: string): StepAttributionLocation | undefined {
 		}
 	}
 	return undefined;
+}
+
+function safeContextRequest(
+	context: BrowserContext,
+): BrowserContext["request"] | undefined {
+	try {
+		return context.request;
+	} catch {
+		return undefined;
+	}
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {

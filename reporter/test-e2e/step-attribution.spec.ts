@@ -125,6 +125,8 @@ test("multi-context two actors attribution", async ({ browser }) => {
 
 		await expect(ownerPage.locator("#actor")).toBeVisible();
 		await expect(memberPage.locator("#actor")).toBeVisible();
+		await ownerContext.request.get(`${baseUrl}/api/owner-req`);
+		await memberPage.request.get(`${baseUrl}/api/member-req`);
 		expect(1).toBe(1);
 	} finally {
 		await memberContext.close();
@@ -206,6 +208,8 @@ test.describe("attachFixtureData and screenshots-off attribution", () => {
 			await memberPage.goto(`${baseUrl}/member`);
 			await runActorAction(ownerPage, "owner-done");
 			await runActorAction(memberPage, "member-done");
+			await ownerContext.request.get(`${baseUrl}/api/owner-req`);
+			await memberPage.request.get(`${baseUrl}/api/member-req`);
 			expect(1).toBe(1);
 		} finally {
 			await memberContext.close();

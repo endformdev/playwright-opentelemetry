@@ -343,6 +343,26 @@ export default class StepAttributionReporter implements Reporter {
 			`expected Close context steps to have [ctx-1, ctx-0], got ${JSON.stringify(closeContexts.map((s) => s.attributes["browser.context.id"]))}`,
 		);
 
+		const contextApiRequests = steps.filter(
+			(s) =>
+				s.attributes["test.step.title"] === "GET" &&
+				s.attributes["playwright.request.api"] === true,
+		);
+		assert(
+			JSON.stringify(
+				contextApiRequests.map((s) => [
+					s.attributes["url.path"],
+					s.attributes["browser.context.id"],
+					s.attributes["browser.page.id"],
+				]),
+			) ===
+				JSON.stringify([
+					["/api/owner-req", "ctx-0", undefined],
+					["/api/member-req", "ctx-1", undefined],
+				]),
+			`expected context.request / page.request GET steps to have ctx-0 and ctx-1 without page.id, got ${JSON.stringify(contextApiRequests.map((s) => [s.attributes["url.path"], s.attributes["browser.context.id"], s.attributes["browser.page.id"]]))}`,
+		);
+
 		const pureJsExpect = steps.find(
 			(s) => s.attributes["test.step.title"] === 'Expect "toBe"',
 		);
