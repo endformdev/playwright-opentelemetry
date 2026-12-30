@@ -5,6 +5,7 @@ import type {
 	ActionsFile,
 	RecordedAction,
 } from "../shared/screenshots-zip";
+import type { StepAttributionLocation } from "../shared/step-attribution";
 
 /** How long stopping waits for post-call element measurements still in flight */
 const SETTLE_TIMEOUT_MS = 500;
@@ -290,6 +291,8 @@ function toRecordedAction(call: OpenCall): RecordedAction | undefined {
 /** A call as Playwright's server instrumentation reports it. */
 export interface ServerCall {
 	id: string;
+	/** Playwright server object type (`Page`, `Frame`, `BrowserContext`, ...). */
+	type?: string;
 	method: string;
 	/** Not one the test made, such as this fixture's own screencast calls */
 	internal: boolean;
@@ -301,10 +304,15 @@ export interface ServerCall {
 	box?: ActionBox;
 	/** The normalized key or chord for keyboard/press calls */
 	key?: string;
+	/** User call site reported in Playwright's call metadata */
+	location?: StepAttributionLocation;
+	/** Created page guid reported in `onAfterCall` for `BrowserContext.newPage` */
+	resultPageGuid?: string;
 }
 
-interface ServerObject {
+export interface ServerObject {
 	attribution: {
+		context?: { guid?: unknown };
 		page?: { guid?: unknown; mainFrame?: unknown };
 		frame?: unknown;
 	};
@@ -349,8 +357,12 @@ export function parseServerCall(
 		typeof metadata.params.key === "string"
 			? normalizeActionKey(metadata.params.key, platform)
 			: undefined;
+	const type = typeof metadata.type === "string" ? metadata.type : undefined;
+	const location = parseCallLocation(metadata.location);
+	const resultPageGuid = parseResultPageGuid(metadata.result);
 	return {
 		id: metadata.id,
+		...(type ? { type } : {}),
 		method: metadata.method,
 		internal: metadata.internal === true,
 		failed: metadata.error !== undefined && metadata.error !== null,
@@ -358,15 +370,19 @@ export function parseServerCall(
 		point: parsePoint(pointArg),
 		box: parseBox(boxArg),
 		...(key ? { key } : {}),
+		...(location ? { location } : {}),
+		...(resultPageGuid ? { resultPageGuid } : {}),
 	};
 }
 
-type ServerListener = Record<
-	"onBeforeInputAction" | "onAfterCall",
-	(...args: unknown[]) => Promise<void>
+export type ServerListener = Partial<
+	Record<
+		"onBeforeCall" | "onBeforeInputAction" | "onAfterCall",
+		(...args: unknown[]) => Promise<void>
+	>
 >;
 
-interface ServerInstrumentation {
+export interface ServerInstrumentation {
 	addListener(listener: ServerListener, context: unknown): void;
 	removeListener(listener: ServerListener): void;
 }
@@ -537,7 +553,7 @@ export class ActionCapture {
  * The server's instrumentation and its object for a context. Only an
  * in-process Playwright can hand over its server objects.
  */
-function serverInstrumentationOf(
+export function serverInstrumentationOf(
 	context: BrowserContext,
 ): { server: ServerInstrumentation; context: unknown } | undefined {
 	const toImpl = (
@@ -643,6 +659,41 @@ function parseBox(value: unknown): ActionBox | undefined {
 		isFiniteNumber(value.height)
 		? { x: value.x, y: value.y, width: value.width, height: value.height }
 		: undefined;
+}
+
+function parseCallLocation(
+	value: unknown,
+): StepAttributionLocation | undefined {
+	if (
+		!isRecord(value) ||
+		typeof value.file !== "string" ||
+		!isFiniteNumber(value.line) ||
+		!isFiniteNumber(value.column)
+	) {
+		return undefined;
+	}
+	return { file: value.file, line: value.line, column: value.column };
+}
+
+function parseResultPageGuid(result: unknown): string | undefined {
+	if (!isRecord(result) || !isRecord(result.page)) {
+		return undefined;
+	}
+	const page = result.page;
+	if (typeof page.guid === "string" && page.guid.length > 0) {
+		return page.guid;
+	}
+	if (typeof page._guid === "string" && page._guid.length > 0) {
+		return page._guid;
+	}
+	if (
+		isRecord(page._object) &&
+		typeof page._object.guid === "string" &&
+		page._object.guid.length > 0
+	) {
+		return page._object.guid;
+	}
+	return undefined;
 }
 
 function isFiniteNumber(value: unknown): value is number {

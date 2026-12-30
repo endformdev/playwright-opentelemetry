@@ -1,3 +1,8 @@
+export {
+	ATTR_BROWSER_CONTEXT_ID,
+	ATTR_BROWSER_PAGE_ID,
+} from "../shared/step-attribution";
+
 export const TEST_SPAN_NAME = "playwright.test" as const;
 export const TEST_STEP_SPAN_NAME = "playwright.test.step" as const;
 export const ATTR_TEST_STEP_NAME = "test.step.name" as const;

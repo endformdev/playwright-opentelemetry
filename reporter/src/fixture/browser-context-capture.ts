@@ -9,6 +9,10 @@ import type {
 	WebError,
 } from "@playwright/test";
 import {
+	ATTR_BROWSER_CONTEXT_ID,
+	ATTR_BROWSER_PAGE_ID,
+} from "../shared/step-attribution";
+import {
 	type BrowserPageTracker,
 	pageForRequest,
 } from "./browser-page-tracker";
@@ -109,22 +113,27 @@ export class BrowserContextCapture {
 			return existing.routeInstalled;
 		}
 
+		const contextId = this.browserPageTracker.registerContext(context);
+
 		// Keep each response until the request ends so capture has its final timing.
 		const pendingRequests = new Map<Request, Response>();
 
 		const onRequest = (request: Request) => {
 			this.browserPageTracker.startDocumentNavigation(request);
 			const networkParent = this.browserPageTracker.getNetworkParent(request);
+			const page = pageForRequest(request);
+			const pageId =
+				networkParent.pageId ??
+				(page ? this.browserPageTracker.pageIdFor(page) : undefined);
 			storeRequestTraceContext({
 				request,
 				traceContext: this.traceContext,
 				parentSpanId: networkParent.spanId,
 				routeAssociation: networkParent.routeAssociation,
+				pageId,
+				contextId: networkParent.contextId ?? contextId,
 			});
-			if (
-				networkParent.routeAssociation === "root" &&
-				!pageForRequest(request)
-			) {
+			if (networkParent.routeAssociation === "root" && !page) {
 				this.unresolvedRootRequests.set(request, undefined);
 			}
 		};
@@ -288,7 +297,7 @@ export class BrowserContextCapture {
 			return;
 		}
 
-		this.browserPageTracker.registerPage(page);
+		this.browserPageTracker.registerPage(page, context);
 		this.reconcileUnresolvedRootRequests();
 
 		const onClose = () => {
@@ -453,12 +462,27 @@ export class BrowserContextCapture {
 
 		requestContext.parentSpanId = resolved.spanId;
 		requestContext.routeAssociation = resolved.routeAssociation;
+		if (resolved.pageId) {
+			requestContext.pageId = resolved.pageId;
+		}
+		if (resolved.contextId) {
+			requestContext.contextId ??= resolved.contextId;
+		}
 
 		const emittedSpan = this.unresolvedRootRequests.get(request);
 		if (emittedSpan) {
 			emittedSpan.parentSpanId = resolved.spanId;
 			emittedSpan.attributes["browser.request.route_association"] =
 				resolved.routeAssociation;
+			if (resolved.pageId) {
+				emittedSpan.attributes[ATTR_BROWSER_PAGE_ID] = resolved.pageId;
+			}
+			if (
+				resolved.contextId &&
+				!emittedSpan.attributes[ATTR_BROWSER_CONTEXT_ID]
+			) {
+				emittedSpan.attributes[ATTR_BROWSER_CONTEXT_ID] = resolved.contextId;
+			}
 		}
 		this.unresolvedRootRequests.delete(request);
 	}

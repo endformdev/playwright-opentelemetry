@@ -937,6 +937,8 @@ describe("browser context capture", () => {
 				attributes: expect.objectContaining({
 					"http.response.status_code": 404,
 					"error.type": "404",
+					"browser.context.id": "ctx-0",
+					"browser.page.id": "page-1",
 				}),
 			}),
 		);
@@ -947,6 +949,8 @@ describe("browser context capture", () => {
 				attributes: expect.objectContaining({
 					"http.response.status_code": 404,
 					"error.type": "404",
+					"browser.context.id": "ctx-1",
+					"browser.page.id": "page-2",
 				}),
 			}),
 		);
@@ -1163,6 +1167,10 @@ describe("browser context capture", () => {
 			expect(docHttpSpan?.attributes["browser.request.route_association"]).toBe(
 				"active-page",
 			);
+			expect(docHttpSpan?.attributes["browser.context.id"]).toBe("ctx-0");
+			expect(docHttpSpan?.attributes["browser.page.id"]).toBe("page-0");
+			expect(popupPageSpan?.attributes["browser.context.id"]).toBe("ctx-0");
+			expect(popupPageSpan?.attributes["browser.page.id"]).toBe("page-0");
 			expect(popupPageSpan!.startTime.getTime()).toBeLessThanOrEqual(
 				requestStartMs,
 			);
@@ -1227,6 +1235,8 @@ describe("browser context capture", () => {
 		expect(imgSpan?.attributes["browser.request.route_association"]).toBe(
 			"root",
 		);
+		expect(imgSpan?.attributes["browser.context.id"]).toBe("ctx-0");
+		expect(imgSpan?.attributes["browser.page.id"]).toBe("page-0");
 	});
 
 	it("gives up waiting for stalled teardown work after PAGE_TEARDOWN_CAPTURE_TIMEOUT_MS", async () => {
@@ -1348,8 +1358,10 @@ function createWebError(page: Page, error: Error): WebError {
 
 function createMockPageTracker(): BrowserPageTracker {
 	return {
+		registerContext: vi.fn(() => "ctx-0"),
 		registerPage: vi.fn(),
 		unregisterPage: vi.fn(),
+		pageIdFor: vi.fn(() => "page-0"),
 		startDocumentNavigation: vi.fn(),
 		getNetworkParent: vi.fn(() => ({
 			spanId: "root",

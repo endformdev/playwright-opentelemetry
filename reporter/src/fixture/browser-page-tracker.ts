@@ -1,5 +1,14 @@
-import type { ConsoleMessage, Page, Request } from "@playwright/test";
+import type {
+	BrowserContext,
+	ConsoleMessage,
+	Page,
+	Request,
+} from "@playwright/test";
 import { generateSpanId } from "../shared/otel";
+import {
+	ATTR_BROWSER_CONTEXT_ID,
+	ATTR_BROWSER_PAGE_ID,
+} from "../shared/step-attribution";
 import {
 	BROWSER_SERVICE_NAME,
 	type FixtureSpan,
@@ -14,6 +23,7 @@ type NavigationType = "document" | "same-document";
 
 interface PageState {
 	pageId: string;
+	contextId?: string;
 	documentIndex: number;
 	routeIndex: number;
 	lastUrl: string;
@@ -28,16 +38,60 @@ interface ActiveBrowserSpan {
 }
 
 export class BrowserPageTracker {
+	private nextContextId = 0;
 	private nextPageId = 0;
+	private contextIds = new WeakMap<BrowserContext, string>();
+	private contextIdsByGuid = new Map<string, string>();
+	private pageIdsByGuid = new Map<string, string>();
+	private pageContextIdsByGuid = new Map<string, string>();
 	private pageStates = new WeakMap<Page, PageState>();
 	private pages = new Set<Page>();
 	private unregisteredPages = new WeakSet<Page>();
 
 	constructor(private readonly traceContext: TestTraceContext) {}
 
-	registerPage(page: Page): void {
+	/** Assigns (or returns) the per-test `browser.context.id` for `context`. */
+	registerContext(context: BrowserContext): string {
+		return this.contextIdFor(context);
+	}
+
+	/** The `browser.context.id` (`ctx-0`, `ctx-1`, ...) for this context. */
+	contextIdFor(context: BrowserContext): string {
+		let contextId = this.contextIds.get(context);
+		if (!contextId) {
+			contextId = `ctx-${this.nextContextId++}`;
+			this.contextIds.set(context, contextId);
+		}
+		const guid = guidOf(context);
+		if (guid) {
+			this.contextIdsByGuid.set(guid, contextId);
+		}
+		return contextId;
+	}
+
+	/** The `browser.context.id` for `page`'s owning context, if known. */
+	contextIdForPage(page: Page): string | undefined {
+		return this.stateFor(page).contextId;
+	}
+
+	/** Looks up `browser.context.id` by Playwright's internal context guid. */
+	contextIdForGuid(guid: string): string | undefined {
+		return this.contextIdsByGuid.get(guid);
+	}
+
+	/** Looks up `browser.page.id` by Playwright's internal page guid. */
+	pageIdForGuid(guid: string): string | undefined {
+		return this.pageIdsByGuid.get(guid);
+	}
+
+	/** Looks up the owning `browser.context.id` by Playwright's internal page guid. */
+	contextIdForPageGuid(guid: string): string | undefined {
+		return this.pageContextIdsByGuid.get(guid);
+	}
+
+	registerPage(page: Page, context?: BrowserContext): void {
 		this.unregisteredPages.delete(page);
-		const state = this.stateFor(page);
+		const state = this.stateFor(page, context);
 		this.pages.add(page);
 		const url = safePageUrl(page);
 		if (!state.activeDocumentSpan && isNavigatedUrl(url)) {
@@ -114,6 +168,8 @@ export class BrowserPageTracker {
 	getNetworkParent(request: Request): {
 		spanId: string;
 		routeAssociation: "active-route" | "active-page" | "root";
+		pageId?: string;
+		contextId?: string;
 	} {
 		const page = pageForRequest(request);
 		if (!page) {
@@ -124,10 +180,15 @@ export class BrowserPageTracker {
 		}
 
 		const state = this.stateFor(page);
+		const attribution = {
+			pageId: state.pageId,
+			...(state.contextId ? { contextId: state.contextId } : {}),
+		};
 		if (state.activeRouteSpan) {
 			return {
 				spanId: state.activeRouteSpan.span.spanId,
 				routeAssociation: "active-route",
+				...attribution,
 			};
 		}
 
@@ -135,12 +196,14 @@ export class BrowserPageTracker {
 			return {
 				spanId: state.activeDocumentSpan.span.spanId,
 				routeAssociation: "active-page",
+				...attribution,
 			};
 		}
 
 		return {
 			spanId: this.traceContext.rootSpanId,
 			routeAssociation: "root",
+			...attribution,
 		};
 	}
 
@@ -158,6 +221,8 @@ export class BrowserPageTracker {
 		| {
 				spanId: string;
 				routeAssociation: "active-route" | "active-page";
+				pageId: string;
+				contextId?: string;
 		  }
 		| undefined {
 		const page = pageForRequest(request);
@@ -170,6 +235,11 @@ export class BrowserPageTracker {
 		if (!state) {
 			return undefined;
 		}
+
+		const attribution = {
+			pageId: state.pageId,
+			...(state.contextId ? { contextId: state.contextId } : {}),
+		};
 
 		if (isMainNav) {
 			const startTime = validDateFromMs(requestStartTimeMs);
@@ -192,6 +262,7 @@ export class BrowserPageTracker {
 				? {
 						spanId: state.activeDocumentSpan.span.spanId,
 						routeAssociation: "active-page",
+						...attribution,
 					}
 				: undefined;
 		}
@@ -200,6 +271,7 @@ export class BrowserPageTracker {
 			return {
 				spanId: state.activeRouteSpan.span.spanId,
 				routeAssociation: "active-route",
+				...attribution,
 			};
 		}
 
@@ -207,6 +279,7 @@ export class BrowserPageTracker {
 			return {
 				spanId: state.activeDocumentSpan.span.spanId,
 				routeAssociation: "active-page",
+				...attribution,
 			};
 		}
 
@@ -283,6 +356,7 @@ export class BrowserPageTracker {
 
 		const span = this.createBrowserSpan({
 			pageId: state.pageId,
+			contextId: state.contextId,
 			documentIndex: state.documentIndex,
 			name: BROWSER_PAGE_SPAN_NAME,
 			url,
@@ -309,6 +383,7 @@ export class BrowserPageTracker {
 
 		const span = this.createBrowserSpan({
 			pageId: state.pageId,
+			contextId: state.contextId,
 			routeIndex: ++state.routeIndex,
 			name: BROWSER_ROUTE_SPAN_NAME,
 			url,
@@ -365,24 +440,54 @@ export class BrowserPageTracker {
 		return this.getActiveBrowserSpan(page);
 	}
 
-	private stateFor(page: Page): PageState {
-		const existing = this.pageStates.get(page);
-		if (existing) {
-			return existing;
+	private stateFor(page: Page, context?: BrowserContext): PageState {
+		const resolvedContext = context ?? safePageContext(page);
+		const contextId = resolvedContext
+			? this.contextIdFor(resolvedContext)
+			: undefined;
+
+		let state = this.pageStates.get(page);
+		if (!state) {
+			state = {
+				pageId: `page-${this.nextPageId++}`,
+				contextId,
+				lastUrl: safePageUrl(page),
+				documentIndex: -1,
+				routeIndex: -1,
+			};
+			this.pageStates.set(page, state);
+		} else if (contextId && !state.contextId) {
+			state.contextId = contextId;
+			if (
+				state.activeDocumentSpan &&
+				!state.activeDocumentSpan.span.attributes[ATTR_BROWSER_CONTEXT_ID]
+			) {
+				state.activeDocumentSpan.span.attributes[ATTR_BROWSER_CONTEXT_ID] =
+					contextId;
+			}
+			if (
+				state.activeRouteSpan &&
+				!state.activeRouteSpan.span.attributes[ATTR_BROWSER_CONTEXT_ID]
+			) {
+				state.activeRouteSpan.span.attributes[ATTR_BROWSER_CONTEXT_ID] =
+					contextId;
+			}
 		}
 
-		const state = {
-			pageId: `page-${this.nextPageId++}`,
-			lastUrl: safePageUrl(page),
-			documentIndex: -1,
-			routeIndex: -1,
-		};
-		this.pageStates.set(page, state);
+		const pageGuid = guidOf(page);
+		if (pageGuid) {
+			this.pageIdsByGuid.set(pageGuid, state.pageId);
+			if (state.contextId) {
+				this.pageContextIdsByGuid.set(pageGuid, state.contextId);
+			}
+		}
+
 		return state;
 	}
 
 	private createBrowserSpan({
 		pageId,
+		contextId,
 		documentIndex,
 		routeIndex,
 		name,
@@ -394,6 +499,7 @@ export class BrowserPageTracker {
 		documentUrl,
 	}: {
 		pageId: string;
+		contextId?: string;
 		documentIndex?: number;
 		routeIndex?: number;
 		name: string;
@@ -414,6 +520,7 @@ export class BrowserPageTracker {
 			status: { code: SPAN_STATUS_CODE_UNSET },
 			attributes: pageAttributes({
 				pageId,
+				contextId,
 				documentIndex,
 				routeIndex,
 				url,
@@ -454,6 +561,7 @@ function consoleLocationLine(location: ConsoleLocation): number | undefined {
 
 function pageAttributes({
 	pageId,
+	contextId,
 	documentIndex,
 	routeIndex,
 	url,
@@ -462,6 +570,7 @@ function pageAttributes({
 	documentUrl,
 }: {
 	pageId: string;
+	contextId?: string;
 	documentIndex?: number;
 	routeIndex?: number;
 	url: string;
@@ -471,10 +580,14 @@ function pageAttributes({
 }): Record<string, string | number | boolean> {
 	const attributes: Record<string, string | number | boolean> = {
 		"browser.resource.type": navigationType === "document" ? "page" : "route",
-		"browser.page.id": pageId,
+		[ATTR_BROWSER_PAGE_ID]: pageId,
 		"browser.page.navigation.type": navigationType,
 		"url.full": url,
 	};
+
+	if (contextId) {
+		attributes[ATTR_BROWSER_CONTEXT_ID] = contextId;
+	}
 
 	try {
 		const parsedUrl = new URL(url);
@@ -545,6 +658,19 @@ function safePageUrl(page: Page): string {
 	} catch {
 		return "";
 	}
+}
+
+function safePageContext(page: Page): BrowserContext | undefined {
+	try {
+		return typeof page.context === "function" ? page.context() : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function guidOf(target: unknown): string | undefined {
+	const guid = (target as { _guid?: unknown } | null | undefined)?._guid;
+	return typeof guid === "string" && guid.length > 0 ? guid : undefined;
 }
 
 function isPageClosed(page: Page): boolean {

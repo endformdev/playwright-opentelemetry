@@ -23,6 +23,11 @@ import {
 } from "./reporter-config";
 import { ScreencastCapture } from "./screencast-capture";
 import { handOffScreenshots, shouldCaptureScreenshots } from "./screenshots";
+import {
+	captureBrowserNewContext,
+	handOffStepAttribution,
+	StepAttributionCapture,
+} from "./step-attribution-capture";
 import { runWithTestFetchCapture } from "./test-fetch-capture";
 import {
 	createTestTraceContext,
@@ -40,6 +45,7 @@ type PlaywrightOpentelemetryFixtures = {
 	testTraceInfo: TestTraceInfo;
 	testTraceContext: TestTraceContext;
 	browserPageTracker: BrowserPageTracker;
+	stepAttributionCapture: StepAttributionCapture;
 	browserContextCapture: BrowserContextCapture;
 	screencastCapture: ScreencastCapture | undefined;
 };
@@ -113,6 +119,7 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				},
 				use,
 			) => {
+				captureBrowserNewContext(browser);
 				const trackLiveContext = (context: BrowserContext) => {
 					if (_playwrightOpentelemetryLiveContexts.has(context)) {
 						return;
@@ -192,6 +199,49 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 				const tracker = new BrowserPageTracker(testTraceContext);
 				await use(tracker);
 				tracker.finishAll();
+			},
+			{ auto: true },
+		],
+		stepAttributionCapture: [
+			async (
+				{
+					playwrightOpentelemetry,
+					trace,
+					browserPageTracker,
+					_playwrightOpentelemetryNewContexts: newContexts,
+					_playwrightOpentelemetryLiveContexts: liveContexts,
+				},
+				use,
+				testInfo,
+			) => {
+				const config = resolvePlaywrightOpentelemetryConfig(
+					playwrightOpentelemetry,
+				);
+				const capture = new StepAttributionCapture({
+					rootDir: testInfo.config.rootDir,
+					browserPageTracker,
+					onContextDiscovered: (context) => {
+						// Fallback for Playwright < 1.60 where `browser.on("context")` is unavailable.
+						captureApiRequests(context.request);
+						for (const listener of newContexts) {
+							listener(context);
+						}
+					},
+				});
+				const addContext = (context: BrowserContext) => {
+					capture.addContext(context);
+				};
+				newContexts.add(addContext);
+				for (const context of liveContexts) {
+					capture.addContext(context);
+				}
+				try {
+					await use(capture);
+				} finally {
+					newContexts.delete(addContext);
+					const handoff = capture.stop();
+					await handOffStepAttribution(handoff, config, { trace, testInfo });
+				}
 			},
 			{ auto: true },
 		],
@@ -281,9 +331,15 @@ export function createPlaywrightOtelTest<T extends typeof base>(testBase: T) {
 			{ auto: true },
 		],
 		context: async (
-			{ context, browserContextCapture, screencastCapture },
+			{
+				context,
+				stepAttributionCapture,
+				browserContextCapture,
+				screencastCapture,
+			},
 			use,
 		) => {
+			stepAttributionCapture.setDefaultContext(context);
 			screencastCapture?.addContext(context);
 			// Before Playwright 1.60 the browser doesn't report its contexts.
 			captureApiRequests(context.request);
